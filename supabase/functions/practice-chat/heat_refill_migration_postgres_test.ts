@@ -1,6 +1,6 @@
 // 小失誤補得快的 migration（20261231120000_practice_heat_refill.sql）真 Postgres 契約測試。
 // 用 PGlite 套用真實 migration，驗：舊函式套用前後行為不變、新函式「分數和待補都對得上才寫」、
-// 舊函式一寫待補就失效、可以重複套用、只有 service_role 能呼叫。
+// 待補綁著角色、舊函式一寫待補就失效、可以重複套用、沒有 CHECK 約束、只有 service_role 能呼叫。
 // PGlite 只有一條連線，兩個請求真的同時寫的情形在送審時另外用本機 PostgreSQL 多條連線演練。
 import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
 import {
@@ -20,6 +20,8 @@ const BEFORE = [
 ];
 const TARGET = "20261231120000_practice_heat_refill.sql";
 const USER = "11111111-2222-3333-4444-555555555555";
+const P4 = "practice_girl_004";
+const P6 = "practice_girl_006";
 
 const sql = (name: string) =>
   Deno.readTextFile(new URL(`../../migrations/${name}`, import.meta.url));
@@ -78,21 +80,22 @@ async function write(
   delta: [number, number],
   expectedRefill: number | null,
   newRefill: number | null,
+  profile: string | null = P4,
 ) {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT updated, temperature_score, familiarity_score, heat_refill
      FROM public.update_practice_learning_state_v2(
-       $1, $2, $3, $4, $5, $6, 'neutral', '', $7, $8)`,
-    [USER, id, ...expected, ...delta, expectedRefill, newRefill],
+       $1, $2, $3, $4, $5, $6, 'neutral', '', $9, $7, $8)`,
+    [USER, id, ...expected, ...delta, expectedRefill, newRefill, profile],
   );
   const r = rows[0];
   return [r.updated, r.temperature_score, r.familiarity_score, r.heat_refill];
 }
 
-async function read(db: PGlite, id: string) {
+async function read(db: PGlite, id: string, profile: string | null = P4) {
   const { rows } = await db.query<Record<string, unknown>>(
-    `SELECT session_exists, heat_refill FROM public.get_practice_heat_refill($1, $2)`,
-    [USER, id],
+    `SELECT session_exists, heat_refill FROM public.get_practice_heat_refill($1, $2, $3)`,
+    [USER, id, profile],
   );
   assertEquals(rows.length, 1);
   return [rows[0].session_exists, rows[0].heat_refill];
@@ -133,7 +136,7 @@ Deno.test("舊的計分函式套用前後回傳相同，函式內容沒有被重
   assertEquals(bodies[0], bodies[1]);
 });
 
-Deno.test("可以重複套用；欄位只多兩個、都可以是空的，舊的寫法照樣能新增一列", async () => {
+Deno.test("可以重複套用；欄位只多三個、都可以是空的、沒有加任何約束；舊的寫法照樣能新增一列", async () => {
   const db = await setup();
   await db.exec(await sql(TARGET));
   await db.exec(await sql(TARGET));
@@ -145,17 +148,108 @@ Deno.test("可以重複套用；欄位只多兩個、都可以是空的，舊的
   assertEquals(rows, [
     { column_name: "heat_refill", is_nullable: "YES", column_default: null },
     { column_name: "heat_refill_at", is_nullable: "YES", column_default: null },
+    {
+      column_name: "heat_refill_profile_id",
+      is_nullable: "YES",
+      column_default: null,
+    },
   ]);
+  // 套用前後，這張表的約束一條都沒多（加約束要掃整張表）。
+  const constraints = async (d: PGlite) =>
+    (await d.query(
+      `SELECT conname FROM pg_constraint
+       WHERE conrelid = 'public.practice_chat_sessions'::regclass ORDER BY 1`,
+    )).rows;
+  const before = await setup(false);
+  assertEquals(await constraints(db), await constraints(before));
+  await before.close();
   await open(db, "fresh", "beginner", 40, 10);
   assertEquals(await read(db, "fresh"), [true, null]);
-  await assertRejects(
-    () =>
-      db.exec(
-        "UPDATE public.practice_chat_sessions SET heat_refill = 9 WHERE session_id = 'fresh'",
-      ),
-    Error,
-    "practice_chat_sessions_heat_refill_check",
+  await db.close();
+});
+
+Deno.test("欄位裡的數字不在 0 到 8（沒有約束擋）：讀的時候當沒有，寫入比對時也當沒有", async () => {
+  const db = await setup();
+  await open(db, "s", "game", 70, 55);
+  await write(db, "s", [70, 55], [-4, -1], null, 4);
+  for (const bad of [9, -1, 100]) {
+    await db.exec(
+      `UPDATE public.practice_chat_sessions SET heat_refill = ${bad} WHERE session_id = 's'`,
+    );
+    assertEquals(await read(db, "s"), [true, null], String(bad));
+    // 以為還有 4 分的寫不進去，帶回來的也是「沒有」。
+    assertEquals(await write(db, "s", [66, 54], [4, 2], 4, 0), [
+      false,
+      66,
+      54,
+      null,
+    ]);
+  }
+  assertEquals(await write(db, "s", [66, 54], [1, 1], null, 0), [
+    true,
+    67,
+    55,
+    0,
+  ]);
+  await db.close();
+});
+
+Deno.test("待補綁著角色：同一場換了角色讀不到、比對時當沒有；換過去那一筆寫入之後，換回來也沒有", async () => {
+  const db = await setup();
+  await open(db, "s", "game", 94, 80);
+  assertEquals(await write(db, "s", [94, 80], [-9, -1], null, 8), [
+    true,
+    85,
+    79,
+    8,
+  ]);
+  assertEquals(await read(db, "s"), [true, 8]);
+  // 006 讀同一場：沒有。
+  assertEquals(await read(db, "s", P6), [true, null]);
+  // 006 以為有 8 分：寫不進去，帶回來的是「沒有」。
+  assertEquals(await write(db, "s", [85, 79], [8, 1], 8, 0, P6), [
+    false,
+    85,
+    79,
+    null,
+  ]);
+  // 004 的還在。
+  assertEquals(await read(db, "s"), [true, 8]);
+  // 006 照「沒有」寫：寫得進去，這一列變成 006 的。
+  assertEquals(await write(db, "s", [85, 79], [2, 1], null, 0, P6), [
+    true,
+    87,
+    80,
+    0,
+  ]);
+  assertEquals(await read(db, "s", P6), [true, 0]);
+  // 換回 004：沒有；以為還有 8 分的寫不進去。
+  assertEquals(await read(db, "s"), [true, null]);
+  assertEquals(await write(db, "s", [87, 80], [8, 1], 8, 0), [
+    false,
+    87,
+    80,
+    null,
+  ]);
+  // 006 扣了分留下 3，004 也拿不到。
+  await write(db, "s", [87, 80], [-3, 0], 0, 3, P6);
+  assertEquals(await read(db, "s", P6), [true, 3]);
+  assertEquals(await read(db, "s"), [true, null]);
+  // 角色沒給、空字串、太長：拒絕。
+  for (const bad of [null, "", "x".repeat(81)]) {
+    await assertRejects(() => read(db, "s", bad), Error, "invalid p_");
+    await assertRejects(
+      () => write(db, "s", [84, 80], [1, 1], null, 0, bad),
+      Error,
+      "invalid p_",
+    );
+  }
+  // 舊版寫的列（角色那一格是空的、戳記卻對得上）：誰讀都沒有。
+  await db.exec(
+    `UPDATE public.practice_chat_sessions SET heat_refill_profile_id = NULL WHERE session_id = 's'`,
   );
+  assertEquals(await read(db, "s", P6), [true, null]);
+  assertEquals(await read(db, "s"), [true, null]);
   await db.close();
 });
 

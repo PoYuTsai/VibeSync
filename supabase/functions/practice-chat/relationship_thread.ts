@@ -59,45 +59,6 @@ export function storedProbeStopped(recentFacts: unknown): boolean {
   return isRecord(recentFacts) && recentFacts[PROBE_STOPPED_KEY] === true;
 }
 
-/**
- * heat-scoring-v1「小失誤補得快」：換場時接著上一場的待補（`recent_facts.heatRefill`）。
- * 一場裡面的待補記在那一場的帳本列上、跟分數同一筆寫入；這一格只給**新的一場**第一句當
- * 起點，跟分數從這一列接過來是同一件事。
- *
- * 跟分數同一次存檔寫進來，並記下當時一起寫的溫度、熟悉度、輪數：之後只要有別的存檔改了
- * 分數卻沒有更新這一格（開關關著的那幾輪、存檔的未知欄位被原樣帶回），對不上就當作沒有。
- */
-export const HEAT_REFILL_KEY = "heatRefill";
-
-export interface StoredHeatRefill {
-  /** 還沒補回來的分數，1 到 8。 */
-  readonly n: number;
-  /** 一起寫進這一列的溫度、熟悉度、輪數。 */
-  readonly t: number;
-  readonly f: number;
-  readonly a: number;
-}
-
-/**
- * 讀那一格：新的一場可以接著用幾分。只在計分開關開著時由 handler 呼叫。模式不同、跟這一列
- * 現在的分數或輪數對不上、數字不合法，都是 0。換了角色時 handler 傳進來的是 null，也是 0。
- */
-export function storedHeatRefillSeed(
-  thread: PracticeRelationshipThreadState | null,
-  practiceMode: PracticeLearningMode,
-): number {
-  const stored = thread?.recentFacts?.[HEAT_REFILL_KEY];
-  if (!thread || !isRecord(stored) || thread.practiceMode !== practiceMode) {
-    return 0;
-  }
-  const { n, t, f, a } = stored;
-  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 8 &&
-      t === thread.temperatureScore && f === thread.familiarityScore &&
-      typeof a === "number" && a === thread.recentFacts?.aiTurnCount
-    ? n
-    : 0;
-}
-
 const PRACTICE_MODES: readonly PracticeLearningMode[] = [
   "standard",
   "beginner",
@@ -227,11 +188,6 @@ export function buildRelationshipThreadRpcParams(opts: {
    */
   probeStopped?: boolean;
   /**
-   * heat-scoring-v1：這一輪判完、跟分數一起確定寫進帳本的待補。`null`＝拿掉那一格（沒有
-   * 待補，或這一輪沒有確定寫進去）。省略＝不動（開關關著時一律省略）。
-   */
-  heatRefill?: StoredHeatRefill | null;
-  /**
    * 這個 thread 上一次讀回來的整份 `recent_facts`（Codex round-2 P1-4）。
    * 以它為底，只覆寫下面這幾個由本檔擁有的 key；不認識的 key 原樣留著。
    * 省略／null＝新 thread，payload 與舊版逐字相同（golden）。
@@ -258,22 +214,13 @@ export function buildRelationshipThreadRpcParams(opts: {
     ? opts.existingRecentFacts ?? {}
     : {};
   // 她改口了：拿掉那一格（複製一份再拿，不動呼叫端傳進來的物件）。省略或 true 時不複製。
-  const withoutInviteStopped = opts.inviteStopped === false
+  const preservedRecentFacts = opts.inviteStopped === false
     ? Object.fromEntries(
       Object.entries(existingRecentFacts).filter(([key]) =>
         key !== INVITE_STOPPED_KEY
       ),
     )
     : existingRecentFacts;
-  // 待補有傳就以這一輪的為準：舊的那一格先拿掉，有分數再寫新的。
-  const preservedRecentFacts =
-    opts.heatRefill !== undefined && HEAT_REFILL_KEY in withoutInviteStopped
-      ? Object.fromEntries(
-        Object.entries(withoutInviteStopped).filter(([key]) =>
-          key !== HEAT_REFILL_KEY
-        ),
-      )
-      : withoutInviteStopped;
   return {
     p_user_id: opts.userId,
     p_visible_thread_id: opts.visibleThreadId,
@@ -303,7 +250,6 @@ export function buildRelationshipThreadRpcParams(opts: {
         : {}),
       ...(opts.inviteStopped === true ? { [INVITE_STOPPED_KEY]: true } : {}),
       ...(opts.probeStopped === true ? { [PROBE_STOPPED_KEY]: true } : {}),
-      ...(opts.heatRefill ? { [HEAT_REFILL_KEY]: opts.heatRefill } : {}),
     },
   };
 }

@@ -1,6 +1,7 @@
 -- practice-chat heat refill (2026-12-31) — 練習室升溫「小失誤補得快」
 --
--- Additive only. Existing functions (`update_practice_learning_state`,
+-- Additive only: three nullable columns, two new functions, their grants.
+-- Existing functions (`update_practice_learning_state`,
 -- `commit_practice_chat_turn`, ...) are NOT redefined, so the Edge code that is
 -- live today behaves the same before and after this file is applied. The Edge
 -- code that uses the two new functions fails open when they are missing.
@@ -11,41 +12,48 @@
 -- compare-and-swap. A request that read an old refill can therefore never
 -- spend it twice: its write does not match and it gets the current values back.
 --
--- Validity stamp: `heat_refill_at` is set to the same `now()` as
--- `temperature_updated_at`. Any writer that changes the score without knowing
--- about the refill (the old RPC, or the new Edge code with the flag off) moves
--- `temperature_updated_at` only, the two stop matching, and the stored refill
--- reads as "none". No existing function has to change for that to hold.
+-- A stored refill counts only when all three hold; otherwise it reads as "none":
+--   1. Validity stamp: `heat_refill_at` equals `temperature_updated_at` (both
+--      set to the same `now()` here). Any writer that changes the score without
+--      knowing about the refill (the old RPC, or the new Edge code with the
+--      flag off) moves `temperature_updated_at` only, and the two stop matching.
+--   2. Character: `heat_refill_profile_id` equals the character of the request.
+--      A session that switches character starts from none.
+--   3. Range: the number is 0..8. There is deliberately no CHECK constraint
+--      (validating one scans the table under this file's lock); the writer
+--      rejects out-of-range input and both readers ignore out-of-range rows.
 --
 -- Rollback (non-destructive for the rest of the row):
 --   DROP FUNCTION IF EXISTS public.update_practice_learning_state_v2(
---     UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER);
---   DROP FUNCTION IF EXISTS public.get_practice_heat_refill(UUID, TEXT);
+--     UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER);
+--   DROP FUNCTION IF EXISTS public.get_practice_heat_refill(UUID, TEXT, TEXT);
 --   ALTER TABLE public.practice_chat_sessions
---     DROP COLUMN IF EXISTS heat_refill, DROP COLUMN IF EXISTS heat_refill_at;
+--     DROP COLUMN IF EXISTS heat_refill,
+--     DROP COLUMN IF EXISTS heat_refill_at,
+--     DROP COLUMN IF EXISTS heat_refill_profile_id;
+
+-- Adding nullable columns without a default only touches the catalog, but it
+-- needs ACCESS EXCLUSIVE on a table every chat turn writes. Do not queue behind
+-- a long transaction (and make every chat turn queue behind us): if the lock is
+-- not free within 3s, fail and retry at a quieter moment. Nothing else in this
+-- file scans or rewrites the table.
+-- SET LOCAL only works inside a transaction: apply the whole file in one
+-- transaction (same convention as 20261222120000_practice_guide_progress.sql);
+-- a failure rolls the whole file back and it can be re-run as is.
+SET LOCAL lock_timeout = '3s';
 
 ALTER TABLE public.practice_chat_sessions
   ADD COLUMN IF NOT EXISTS heat_refill SMALLINT,
-  ADD COLUMN IF NOT EXISTS heat_refill_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS heat_refill_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS heat_refill_profile_id TEXT;
 
-DO $$
-BEGIN
-  ALTER TABLE public.practice_chat_sessions
-    ADD CONSTRAINT practice_chat_sessions_heat_refill_check
-    CHECK (heat_refill IS NULL OR heat_refill BETWEEN 0 AND 8) NOT VALID;
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END $$;
-
-ALTER TABLE public.practice_chat_sessions
-  VALIDATE CONSTRAINT practice_chat_sessions_heat_refill_check;
-
--- Read the refill this session still holds. Always returns exactly one row.
--- `heat_refill` is NULL when the session has none that is still valid (never
--- written, or the score was changed since by a writer that does not track it).
+-- Read the refill this session still holds for this character. Always returns
+-- exactly one row. `heat_refill` is NULL when there is none that counts (see the
+-- three conditions at the top of this file).
 CREATE OR REPLACE FUNCTION public.get_practice_heat_refill(
   p_user_id    UUID,
-  p_session_id TEXT
+  p_session_id TEXT,
+  p_profile_id TEXT
 )
 RETURNS TABLE(session_exists BOOLEAN, heat_refill INTEGER)
 LANGUAGE plpgsql
@@ -60,11 +68,16 @@ BEGIN
   IF p_session_id IS NULL OR length(p_session_id) = 0 OR length(p_session_id) > 64 THEN
     RAISE EXCEPTION 'get_practice_heat_refill: invalid p_session_id';
   END IF;
+  IF p_profile_id IS NULL OR length(p_profile_id) = 0 OR length(p_profile_id) > 80 THEN
+    RAISE EXCEPTION 'get_practice_heat_refill: invalid p_profile_id';
+  END IF;
 
   SELECT TRUE,
          CASE
            WHEN s.heat_refill_at IS NOT NULL
              AND s.heat_refill_at = s.temperature_updated_at
+             AND s.heat_refill_profile_id = p_profile_id
+             AND s.heat_refill BETWEEN 0 AND 8
            THEN s.heat_refill::INTEGER
          END
     INTO session_exists, heat_refill
@@ -82,10 +95,12 @@ END;
 $$;
 
 -- Same contract as `update_practice_learning_state` (20260708143000) plus the
--- refill: the row is written only when the two scores AND the valid stored
--- refill all match what the caller computed from. On a mismatch nothing is
--- written and the current values come back, exactly like the original.
---   p_expected_heat_refill  NULL = "the row holds no valid refill"; else 0..8.
+-- refill: the row is written only when the two scores AND the stored refill
+-- that counts for this character all match what the caller computed from. On a
+-- mismatch nothing is written and the current values come back, exactly like
+-- the original.
+--   p_profile_id            the character of this request; written with the refill.
+--   p_expected_heat_refill  NULL = "the row holds none that counts"; else 0..8.
 --   p_new_heat_refill       0..8, required.
 CREATE OR REPLACE FUNCTION public.update_practice_learning_state_v2(
   p_user_id                    UUID,
@@ -96,6 +111,7 @@ CREATE OR REPLACE FUNCTION public.update_practice_learning_state_v2(
   p_familiarity_delta          INTEGER,
   p_partner_mood               TEXT,
   p_partner_inner_thought      TEXT,
+  p_profile_id                 TEXT,
   p_expected_heat_refill       INTEGER,
   p_new_heat_refill            INTEGER
 )
@@ -141,6 +157,9 @@ BEGIN
   END IF;
   IF p_familiarity_delta IS NULL THEN
     RAISE EXCEPTION 'update_practice_learning_state_v2: p_familiarity_delta is required';
+  END IF;
+  IF p_profile_id IS NULL OR length(p_profile_id) = 0 OR length(p_profile_id) > 80 THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_profile_id';
   END IF;
   IF p_expected_heat_refill IS NOT NULL
     AND (p_expected_heat_refill < 0 OR p_expected_heat_refill > 8) THEN
@@ -195,6 +214,7 @@ BEGIN
       temperature_updated_at = now(),
       heat_refill = p_new_heat_refill,
       heat_refill_at = now(),
+      heat_refill_profile_id = p_profile_id,
       updated_at = now()
   WHERE s.user_id = p_user_id
     AND s.session_id = p_session_id
@@ -205,6 +225,8 @@ BEGIN
       CASE
         WHEN s.heat_refill_at IS NOT NULL
           AND s.heat_refill_at = s.temperature_updated_at
+          AND s.heat_refill_profile_id = p_profile_id
+          AND s.heat_refill BETWEEN 0 AND 8
         THEN s.heat_refill::INTEGER
       END
     ) IS NOT DISTINCT FROM p_expected_heat_refill;
@@ -223,6 +245,8 @@ BEGIN
            CASE
              WHEN s.heat_refill_at IS NOT NULL
                AND s.heat_refill_at = s.temperature_updated_at
+               AND s.heat_refill_profile_id = p_profile_id
+               AND s.heat_refill BETWEEN 0 AND 8
              THEN s.heat_refill::INTEGER
            END
       INTO temperature_score, familiarity_score, partner_mood, partner_inner_thought, heat_refill
@@ -235,14 +259,14 @@ BEGIN
 END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT)
+REVOKE EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT, TEXT)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT)
+GRANT EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT, TEXT)
   TO service_role;
 
-REVOKE EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER)
+REVOKE EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, INTEGER, INTEGER)
+GRANT EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER)
   TO service_role;
 
 NOTIFY pgrst, 'reload schema';

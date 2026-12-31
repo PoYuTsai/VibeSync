@@ -24,7 +24,7 @@ export const RESET_AT = "2026-06-28T00:00:00.000Z";
 export type RpcResult = {
   data?: unknown;
   error?: string;
-  /** 錯誤物件上的 `code`（PostgREST／Postgres 回的錯才有；連線層的失敗沒有）。 */
+  /** 錯誤物件上的 `code`（PostgREST／Postgres 回的錯才有；連線層的失敗是空字串或沒有）。 */
   errorCode?: string;
   /**
    * 永不 resolve 的 RPC，用來驗「選配查詢不得吊死核心路徑」。
@@ -710,7 +710,7 @@ export function makeFake(options: FakeOptions = {}) {
       const settled = result.error
         ? {
           data: null,
-          error: result.errorCode
+          error: result.errorCode !== undefined
             ? { message: result.error, code: result.errorCode }
             : { message: result.error },
         }

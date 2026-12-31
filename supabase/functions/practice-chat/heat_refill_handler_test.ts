@@ -1,8 +1,8 @@
 // 升溫改版 PR 6 的另一張（PRACTICE_HEAT_SCORING）：小失誤補得快。
 //
-// 從 handler 進，一個請求接一個請求跑，看回應的分數、打了哪幾支 RPC、帳本和存檔最後長什麼樣。
+// 從 handler 進，一個請求接一個請求跑，看回應的分數、打了哪幾支 RPC、帳本最後長什麼樣。
 // 帳本那一列用下面的 `Db` 當替身：兩支計分函式的比對規則照 migration 寫（分數和待補同一筆、
-// 都對得上才寫；舊函式一寫，待補就失效）。真的資料庫行為由
+// 都對得上才寫；待補綁著角色；舊函式一寫，待補就失效）。每一場從 0 開始，不跨場。真的資料庫行為由
 // `heat_refill_migration_postgres_test.ts` 守。規則本身（純函式）在 `heat_refill_test.ts`。
 import {
   assert,
@@ -16,7 +16,6 @@ import {
   makeRequest,
   type RpcResult,
 } from "./handler_test_fake.ts";
-import { HEAT_REFILL_KEY } from "./relationship_thread.ts";
 
 type Mode = "beginner" | "game";
 type Turn = { role: string; text: string };
@@ -33,7 +32,7 @@ const WRITE = "update_practice_learning_state_v2";
 const OLD_WRITE = "update_practice_learning_state";
 const UPSERT = "upsert_practice_relationship_thread";
 const MISSING =
-  "Could not find the function public.get_practice_heat_refill(p_session_id, p_user_id) in the schema cache";
+  "Could not find the function public.get_practice_heat_refill(p_profile_id, p_session_id, p_user_id) in the schema cache";
 
 const JUDGE = (o: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -80,6 +79,8 @@ interface Session {
   aiCount: number;
   /** 帳本上有效的待補；null＝沒有（沒記過，或被舊函式的寫入弄失效）。 */
   refill: number | null;
+  /** 這份待補是哪一位角色的；換了角色就當沒有。 */
+  refillProfile?: string;
 }
 
 /** 假的資料庫：一位使用者的場次列與關係列，接在每一個請求的 fake 上。 */
@@ -93,6 +94,13 @@ class Db {
   /** 下一次呼叫這支 RPC 的結果換成這個（`applyFirst`＝先照常寫進去再回錯）。 */
   fail = new Map<string, { result: RpcResult; applyFirst?: boolean }>();
   calls: Array<{ fn: string; params: Json }> = [];
+
+  /** 這一列對這位角色來說有效的待補。 */
+  private valid(session: Session | undefined, profileId: unknown) {
+    return session && session.refillProfile === profileId
+      ? session.refill
+      : null;
+  }
 
   rpc = (fn: string, params: Json): RpcResult | undefined => {
     this.calls.push({ fn, params });
@@ -135,7 +143,7 @@ class Db {
       return {
         data: {
           session_exists: session !== undefined,
-          heat_refill: session?.refill ?? null,
+          heat_refill: this.valid(session, p.p_profile_id),
         },
       };
     }
@@ -146,7 +154,8 @@ class Db {
       const matches = session !== undefined &&
         session.temperature === p.p_expected_temperature_score &&
         session.familiarity === p.p_expected_familiarity_score &&
-        (fn === OLD_WRITE || session.refill === p.p_expected_heat_refill);
+        (fn === OLD_WRITE ||
+          this.valid(session, p.p_profile_id) === p.p_expected_heat_refill);
       if (matches) {
         session.temperature = clamp(
           session.temperature + capped(p.p_temperature_delta),
@@ -156,6 +165,7 @@ class Db {
         );
         // 舊函式不認得待補：它一寫，帳本上的待補就失效。
         session.refill = fn === WRITE ? p.p_new_heat_refill : null;
+        session.refillProfile = fn === WRITE ? p.p_profile_id : undefined;
       }
       return {
         data: {
@@ -164,7 +174,9 @@ class Db {
           familiarity_score: session?.familiarity ?? null,
           partner_mood: p.p_partner_mood ?? "neutral",
           partner_inner_thought: p.p_partner_inner_thought ?? "",
-          ...(fn === WRITE ? { heat_refill: session?.refill ?? null } : {}),
+          ...(fn === WRITE
+            ? { heat_refill: this.valid(session, p.p_profile_id) }
+            : {}),
         },
       };
     }
@@ -190,9 +202,9 @@ class Db {
   last(fn: string) {
     return this.calls.filter((c) => c.fn === fn).at(-1)?.params;
   }
-  /** 存檔裡換場要接的那一格。 */
-  get carried() {
-    return (this.thread?.recent_facts as Json)?.[HEAT_REFILL_KEY];
+  /** 存檔（關係列）的 recent_facts。 */
+  get facts() {
+    return this.thread?.recent_facts as Json;
   }
 }
 
@@ -207,6 +219,7 @@ function seeded(o: Partial<Session> = {}, sessionId = "session-1") {
     refill: null,
     ...o,
   };
+  session.refillProfile ??= GIRL[session.mode];
   db.sessions.set(sessionId, session);
   db.thread = {
     profile_id: GIRL[session.mode],
@@ -309,6 +322,7 @@ const row = (db: Db, id = "session-1") => {
   const s = db.sessions.get(id)!;
   return [s.temperature, s.refill];
 };
+const KEPT = { temperature: 66, familiarity: 54, refill: 4 };
 
 // ── 規格的例子，一輪一個請求 ──
 Deno.test("Game 70 度太急 −4 到 66，接好一句 +4 回到 70，再接好一句 +1；分數和待補每一輪同一筆寫入", async () => {
@@ -316,18 +330,12 @@ Deno.test("Game 70 度太急 −4 到 66，接好一句 +4 回到 70，再接好
   const slip = await send(db, { judge: PUSHY });
   assertEquals([slip.status, slip.score, slip.delta], [200, 66, -4]);
   assertEquals(row(db), [66, 4]);
-  assertEquals(db.carried, {
-    n: 4,
-    t: 66,
-    f: slip.json.temperature.familiarityScore,
-    a: 2,
-  });
 
   const back = await send(db);
   assertEquals([back.status, back.score, back.delta], [200, 70, 4]);
   assertEquals(row(db), [70, 0]);
-  // 補完了：存檔那一格拿掉。
-  assertEquals(db.carried, undefined);
+  // 存檔不記待補：每一場從 0 開始。
+  assertEquals("heatRefill" in db.facts, false);
 
   const next = await send(db);
   assertEquals([next.status, next.score, next.delta], [200, 71, 1]);
@@ -374,13 +382,12 @@ Deno.test("回應的格式、模型呼叫次數跟沒有待補時一樣；計分
   assertEquals(shape(a.json), shape(c.json));
   assertEquals([a.models, b.models, c.models], [2, 2, 2]);
   assertEquals([a.delta, b.delta], [4, 1]);
-  // 關著：兩支新函式都沒打，照舊的那一支寫；存檔沒有那一格。
+  // 關著：兩支新函式都沒打，照舊的那一支寫。
   assertEquals([off.count(READ), off.count(WRITE), off.count(OLD_WRITE)], [
     0,
     0,
     1,
   ]);
-  assertEquals(off.carried, undefined);
   // 關著的那一輪動了分數，帳本上的 4 分就失效：再打開也不會拿來補。
   assertEquals(row(off)[1], null);
   const reopened = await send(off);
@@ -438,11 +445,215 @@ Deno.test("讀完待補之後、寫入之前，別的請求先把它用掉：改
     assertEquals(row(db), [judge === "not json" ? 70 : 71, 0], judge);
     assertEquals(db.last(WRITE).p_expected_heat_refill, 0);
     assertEquals(db.last(WRITE).p_new_heat_refill, 0);
-    assertEquals(db.carried, undefined);
   }
 });
 
-Deno.test("撞到、而且那一次回來的分數缺一格（主審當年抓的那一格）：之後每一次寫入都跟資料庫當下的待補對過，舊的不會被憑空寫回去", async () => {
+// ── 寫入失敗：只有三種結果 ──
+// 主審第 1 輪的失敗矩陣：Game 66 度、待補 4、正常接好一句（沒有待補功能時 +1 到 67）。
+const GOOD_ROW = {
+  updated: true,
+  temperature_score: 70,
+  familiarity_score: 56,
+  partner_mood: "neutral",
+  partner_inner_thought: "",
+  heat_refill: 0,
+};
+type Failure = {
+  label: string;
+  result: RpcResult;
+  /** 資料庫其實已經寫進去了，只是回應出狀況。 */
+  written?: boolean;
+};
+const UNKNOWN: Failure[] = [
+  {
+    label: "明確拒絕（42501）",
+    result: { error: "permission denied for function", errorCode: "42501" },
+  },
+  {
+    label: "資料庫回錯（P0001）",
+    result: { error: "invalid p_new_heat_refill", errorCode: "P0001" },
+  },
+  {
+    label: "逾時回錯、實際未寫（57014）",
+    result: { error: "canceling statement", errorCode: "57014" },
+  },
+  {
+    label: "連線斷掉、錯誤碼空白、實際未寫",
+    result: { error: "TypeError: fetch failed", errorCode: "" },
+  },
+  {
+    label: "已寫入、回應遺失、錯誤碼空白",
+    result: { error: "TypeError: fetch failed", errorCode: "" },
+    written: true,
+  },
+  {
+    label: "已寫入、回應遺失、沒有錯誤碼",
+    result: { error: "TypeError: fetch failed" },
+    written: true,
+  },
+  {
+    label: "SDK TimeoutError（status 0、code 23）、實際已寫",
+    result: { error: "TimeoutError: signal timed out", errorCode: "23" },
+    written: true,
+  },
+  {
+    label: "SDK TimeoutError（code 23）、實際未寫",
+    result: { error: "TimeoutError: signal timed out", errorCode: "23" },
+  },
+  {
+    label: "錯誤訊息像函式不存在、但錯誤碼不是那兩個",
+    result: {
+      error:
+        "Could not find the function public.update_practice_learning_state_v2 in the schema cache",
+      errorCode: "PGRST203",
+    },
+  },
+  { label: "回傳看不懂（true）、實際未寫", result: { data: true } },
+  { label: "回傳空陣列、實際未寫", result: { data: [] } },
+  {
+    label: "回傳只有 {updated:true}、實際已寫",
+    result: { data: { updated: true } },
+    written: true,
+  },
+  {
+    label: "回傳只有 {updated:true}、實際未寫",
+    result: { data: { updated: true } },
+  },
+  {
+    label: "回傳兩列",
+    result: { data: [GOOD_ROW, GOOD_ROW] },
+    written: true,
+  },
+  ...([
+    ["溫度超出範圍", { temperature_score: 101 }],
+    ["溫度是字串", { temperature_score: "70" }],
+    ["熟悉度是 null", { familiarity_score: null }],
+    ["心情不認得", { partner_mood: "furious" }],
+    ["心裡話不是字串", { partner_inner_thought: 5 }],
+    ["待補超出範圍", { heat_refill: 9 }],
+    ["待補缺格", { heat_refill: undefined }],
+    ["待補跟這一筆寫的不一樣", { heat_refill: 3 }],
+    ["updated 不是布林", { updated: "true" }],
+  ] as Array<[string, Json]>).map(([label, patch]): Failure => ({
+    label: `已寫入、回傳的${label}`,
+    result: { data: { ...GOOD_ROW, ...patch } },
+    written: true,
+  })),
+];
+
+Deno.test("新的寫入成敗不明（逾時、任何其他錯誤、回傳有一格不對）：不再寫任何東西，這一輪 0 分、回 200；不重算、不走舊的那一支", async () => {
+  for (const f of UNKNOWN) {
+    const db = seeded(KEPT);
+    db.fail.set(WRITE, { result: f.result, applyFirst: f.written });
+    const [r, lines] = await sendLogged(db);
+    // 回給 App 的是最後確定的分數，這一輪不加不減。
+    assertEquals([r.status, r.score, r.delta], [200, 66, 0], f.label);
+    // 新的那支只打一次，舊的一次都沒打：沒有第二筆寫入。
+    assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 0], f.label);
+    // 帳本：真的寫進去了就是 70／待補 0（只加一次），沒寫進去就原樣 66／待補 4。
+    assertEquals(row(db), f.written ? [70, 0] : [66, 4], f.label);
+    assert(
+      lines.some((x) =>
+        x.includes("practice_heat_refill_write_failed") &&
+        x.includes("unknown")
+      ),
+      f.label,
+    );
+    // 下一句照帳本走：已經補過的不再補（71），還沒補的這時才補（70）。兩條路最後都沒有多。
+    const next = await send(db);
+    assertEquals(
+      [next.score, next.delta],
+      f.written ? [71, 1] : [70, 4],
+      f.label,
+    );
+  }
+});
+
+Deno.test("成敗不明、判定又壞掉的那一輪：一樣不再寫，0 分、回 200", async () => {
+  for (const f of UNKNOWN) {
+    const db = seeded(KEPT);
+    db.fail.set(WRITE, { result: f.result });
+    const r = await send(db, { judge: "not json" });
+    assertEquals([r.status, r.score, r.delta], [200, 66, 0], f.label);
+    assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 0], f.label);
+    assertEquals(row(db), [66, 4], f.label);
+  }
+});
+
+Deno.test("能確定新的那支函式不存在（只認 PGRST202 與 42883）：等於 migration 沒套，照沒有待補的算法走舊的那一支", async () => {
+  for (const errorCode of ["PGRST202", "42883"]) {
+    const db = seeded(KEPT);
+    db.fail.set(WRITE, { result: { error: MISSING, errorCode } });
+    const [r, lines] = await sendLogged(db);
+    assertEquals([r.status, r.score, r.delta], [200, 67, 1], errorCode);
+    assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 1], errorCode);
+    assertEquals(db.last(OLD_WRITE).p_temperature_delta, 1);
+    // 舊的那一支一寫，帳本上的 4 分失效。
+    assertEquals(row(db), [67, null], errorCode);
+    assert(
+      lines.some((x) => x.includes("practice_heat_refill_write_failed")),
+    );
+  }
+});
+
+Deno.test("新的寫入永遠不回來：期限內回 200，這一輪 0 分，不再寫；扣點與落帳跟沒有待補功能時一樣", async () => {
+  const plain = seeded(KEPT);
+  plain.applied = false;
+  await send(plain);
+  const commits = (db: Db) =>
+    db.calls.filter((c) => c.fn.startsWith("commit_practice_chat")).map(
+      (c) => [c.fn, c.params.p_session_id],
+    );
+
+  const db = seeded(KEPT);
+  db.fail.set(WRITE, { result: { neverResolves: true } });
+  const started = Date.now();
+  const [r, lines] = await sendLogged(db);
+  assert(Date.now() - started < 5_000, "超過期限");
+  assertEquals([r.status, r.score, r.delta], [200, 66, 0]);
+  assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 0]);
+  assertEquals(row(db), [66, 4]);
+  assertEquals(commits(db), commits(plain));
+  assertEquals(db.sessions.get("session-1")!.aiCount, 2);
+  assert(
+    lines.some((x) =>
+      x.includes("practice_heat_refill_write_failed") && x.includes("timeout")
+    ),
+  );
+});
+
+Deno.test("讀待補永遠不回來：期限內回 200，這一輪跟沒有待補功能時一模一樣（分數、寫入、扣點與落帳）", async () => {
+  const plain = seeded(KEPT);
+  plain.applied = false;
+  const base = await send(plain);
+
+  for (const judge of [JUDGE(), "not json"]) {
+    const db = seeded(KEPT);
+    db.fail.set(READ, { result: { neverResolves: true } });
+    const started = Date.now();
+    const [r, lines] = await sendLogged(db, { judge });
+    assert(Date.now() - started < 5_000, "超過期限");
+    assertEquals(r.status, 200);
+    assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [0, 1], judge);
+    assert(
+      lines.some((x) =>
+        x.includes("practice_heat_refill_read_failed") &&
+        x.includes("timeout")
+      ),
+    );
+    if (judge === "not json") continue;
+    assertEquals(r.json, base.json);
+    const face = (d: Db) =>
+      d.calls.filter((c) => c.fn !== READ && c.fn !== WRITE).map((c) => [
+        c.fn,
+        c.params,
+      ]);
+    assertEquals(face(db), face(plain));
+    assertEquals(row(db), [67, null]);
+  }
+});
+
+Deno.test("對不上、帶回來的現值有一格不對：當成敗不明，不拿來重算", async () => {
   const partial = {
     result: {
       data: {
@@ -456,17 +667,8 @@ Deno.test("撞到、而且那一次回來的分數缺一格（主審當年抓的
     },
   };
   for (const judge of [JUDGE(), "not json"]) {
-    // 別的請求沒有動到這一列：0 分，帳本上的 4 分原樣留著（是對過資料庫才留的）。
-    const same = seeded({ temperature: 66, familiarity: 54, refill: 4 });
-    same.fail.set(WRITE, partial);
-    const kept = await send(same, { judge });
-    assertEquals([kept.status, kept.delta], [200, 0], judge);
-    assertEquals(row(same), [66, 4]);
-    // 判定壞掉的那一條路撞到就不再寫：這一輪沒有確定寫進去，存檔那一格不留（下一場不接）。
-    assertEquals(same.carried?.n, judge === "not json" ? undefined : 4);
-
     // 別的請求剛好把 4 分用掉了（66 → 70、待補 0）：這個請求一開始讀到的 4 不會被寫回去。
-    const used = seeded({ temperature: 66, familiarity: 54, refill: 4 });
+    const used = seeded(KEPT);
     used.before.set(WRITE, () => {
       const s = used.sessions.get("session-1")!;
       s.temperature = 70;
@@ -475,69 +677,38 @@ Deno.test("撞到、而且那一次回來的分數缺一格（主審當年抓的
     });
     used.fail.set(WRITE, partial);
     const r = await send(used, { judge });
-    // 判定壞掉的那一條路撞到就不再寫，回給 App 的是它最後知道的分數（基準就是這樣）。
-    assertEquals(
-      [r.status, r.score, r.delta],
-      [200, judge === "not json" ? 66 : 70, 0],
-      judge,
-    );
+    assertEquals([r.status, r.score, r.delta], [200, 66, 0], judge);
+    assertEquals([used.count(WRITE), used.count(OLD_WRITE)], [1, 0], judge);
     assertEquals(row(used), [70, 0]);
-    assertEquals(used.carried, undefined);
-    // 下一句：沒有待補，照 70 度的折數加 1（當年是加到 97、照順序只該到 92 的那種多補）。
+    // 下一句：沒有待補，照 70 度的折數加 1。
     assertEquals((await send(used)).delta, 1);
   }
 });
 
-// ── 寫入失敗 ──
-Deno.test("新的寫入被資料庫明確拒絕（什麼都沒寫）：這一輪照沒有待補的算，走舊的那一支；回應照常", async () => {
-  const db = seeded({ temperature: 66, familiarity: 54, refill: 4 });
-  db.fail.set(WRITE, {
-    result: { error: "permission denied for function", errorCode: "42501" },
+Deno.test("對不上、帶回來的現值每一格都合法（她的心情還沒記過也算）：用帶回來的分數與待補重算一次", async () => {
+  const db = seeded(KEPT);
+  db.before.set(WRITE, () => {
+    const s = db.sessions.get("session-1")!;
+    s.temperature = 70;
+    s.familiarity = 56;
+    s.refill = 0;
   });
-  const [r, lines] = await sendLogged(db);
-  assertEquals([r.status, r.score, r.delta], [200, 67, 1]);
-  assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 1]);
-  assertEquals(db.last(OLD_WRITE).p_temperature_delta, 1);
-  assert(lines.some((x) => x.includes("practice_heat_refill_write_failed")));
-  // 舊的那一支一寫，帳本上的 4 分失效；存檔也不留。下一句照折數加。
-  assertEquals(row(db), [67, null]);
-  assertEquals(db.carried, undefined);
-  assertEquals((await send(db)).delta, 1);
-});
-
-Deno.test("新的寫入不知道成功沒有（連線斷掉）、其實沒寫進去：照原本寫入失敗的路走，這一輪 0 分，不補", async () => {
-  const db = seeded({ temperature: 66, familiarity: 54, refill: 4 });
-  db.fail.set(WRITE, { result: { error: "TypeError: fetch failed" } });
-  const [r, lines] = await sendLogged(db);
-  assertEquals([r.status, r.score, r.delta], [200, 66, 0]);
-  assertEquals(row(db), [66, null]);
-  assertEquals(db.carried, undefined);
-  assert(lines.some((x) => x.includes("practice_heat_refill_write_failed")));
-  // 錯誤訊息帶著函式名也不會被當成「學習欄位還沒建好」而回 503。
-  const named = seeded({ temperature: 66, familiarity: 54, refill: 4 });
-  named.fail.set(WRITE, {
+  db.fail.set(WRITE, {
     result: {
-      error:
-        "Could not find the function public.update_practice_learning_state_v2 in the schema cache",
+      data: [{
+        updated: false,
+        temperature_score: 70,
+        familiarity_score: 56,
+        partner_mood: null,
+        partner_inner_thought: null,
+        heat_refill: 0,
+      }],
     },
   });
-  assertEquals((await send(named)).status, 200);
-});
-
-Deno.test("新的寫入其實寫進去了、只是回應沒回來：不會再加一次，之後也不會再補", async () => {
-  const db = seeded({ temperature: 66, familiarity: 54, refill: 4 });
-  db.fail.set(WRITE, {
-    result: { error: "TypeError: fetch failed" },
-    applyFirst: true,
-  });
   const r = await send(db);
-  assertEquals(r.status, 200);
-  // 資料庫已經是 70（補了 4 分、待補歸 0）；這個請求之後走舊的那一支，撞到新分數、0 分。
-  assertEquals(db.sessions.get("session-1")!.temperature, 70);
-  assertEquals(r.score, 70);
-  assertEquals(db.carried, undefined);
-  // 下一句：沒有待補，照 70 度的折數加 1。總共 66 → 71，跟正常走完一樣，沒有多。
-  assertEquals((await send(db)).score, 71);
+  assertEquals([r.status, r.score, r.delta], [200, 71, 1]);
+  assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [2, 0]);
+  assertEquals(row(db), [71, 0]);
 });
 
 Deno.test("讀待補失敗、回來的東西看不懂、migration 還沒套：都照沒有待補的算法，走舊的那一支，回應照常", async () => {
@@ -566,21 +737,28 @@ Deno.test("讀待補失敗、回來的東西看不懂、migration 還沒套：�
     const [r, lines] = await sendLogged(db);
     assertEquals([r.status, r.score, r.delta], [200, 67, 1], label);
     assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [0, 1], label);
-    assertEquals(db.carried, undefined, label);
     assert(
       lines.some((x) => x.includes("practice_heat_refill_read_failed")),
       label,
     );
   }
-  // 待補的數字不合法：當作沒有，但照樣記（這一場之後的小失誤補得回來）。
-  for (const bad of [9, -1, "4", 2.5]) {
-    const db = seeded({ temperature: 66, familiarity: 54 });
-    db.fail.set(READ, {
-      result: { data: { session_exists: true, heat_refill: bad } },
-    });
+  // 回來的東西有一格不對（待補的數字不合法、缺格、多一列）：整個不採用，這一輪走舊的那一支。
+  const row4 = { session_exists: true, heat_refill: 4 };
+  const bads: Json[] = [
+    ...[9, -1, "4", 2.5, undefined].map((heat_refill) => ({
+      session_exists: true,
+      heat_refill,
+    })),
+    { session_exists: "true", heat_refill: 4 },
+    { heat_refill: 4 },
+    [row4, row4],
+  ];
+  for (const bad of bads) {
+    const db = seeded(KEPT);
+    db.fail.set(READ, { result: { data: bad } });
     const r = await send(db);
-    assertEquals(r.delta, 1, String(bad));
-    assertEquals(db.last(WRITE).p_expected_heat_refill, null);
+    assertEquals([r.status, r.delta], [200, 1], JSON.stringify(bad));
+    assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [0, 1]);
   }
 });
 
@@ -590,7 +768,6 @@ Deno.test("越界那一句：扣分、待補清掉；之後接好照折數加，
   const bad = await send(db, { judge: OVERSTEP });
   assert(bad.delta < -4, String(bad.delta));
   assertEquals(row(db)[1], 0);
-  assertEquals(db.carried, undefined);
   const after = await send(db);
   const plain = seeded({
     temperature: bad.score,
@@ -616,7 +793,6 @@ Deno.test("一路小失誤最多記 8 分", async () => {
     assertEquals(row(db)[1], expected);
   }
   assertEquals(row(db)[0], 58);
-  assertEquals(db.carried.n, 8);
 });
 
 Deno.test("「這個我不想講」那一句不加不減，待補不動", async () => {
@@ -654,136 +830,118 @@ Deno.test("新手也接上了：扣掉的分數下一句先補回來", async () 
 });
 
 // ── 換場、換人 ──
-Deno.test("換一場接著上一場的待補：新的一場第一句補得回來，而且只補一次", async () => {
-  const db = seeded();
-  await send(db, { judge: PUSHY });
-  assertEquals(db.carried.n, 4);
-  // 新的一場：帳本還沒有這一列，分數與待補都從關係列接過來。
-  const opener = {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  };
-  const first = await send(db, opener);
-  assertEquals([first.status, first.score, first.delta], [200, 70, 4]);
-  assertEquals(row(db, "session-2"), [70, 0]);
+const GIRL_006 = "practice_girl_006";
+/** 沒接到又太急、力道大：Game 高溫時一次扣 9 分（主審的案例：94 → 85）。 */
+const BIG_SLIP = JUDGE({
+  connection: "missed",
+  boundary: "pushy",
+  impact: "strong",
+});
+const STRONG = JUDGE({ impact: "strong" });
+
+Deno.test("同一場換角色（主審的案例）：004 從 94 扣到 85 留 8 分，同一個 sessionId 換 006，下一句跟沒有待補時一樣；換回 004 也沒有", async () => {
+  const db = seeded({ temperature: 94, familiarity: 80 });
+  const slip = await send(db, { judge: BIG_SLIP });
+  assertEquals([slip.status, slip.score], [200, 85]);
+  assertEquals(row(db), [85, 8]);
+  const familiarity = db.sessions.get("session-1")!.familiarity;
+
+  // 對照組：同樣 85 度、沒有待補功能。
+  const plain = seeded({ temperature: 85, familiarity, aiCount: 2 });
+  plain.applied = false;
+  const without = await send(plain, { profileId: GIRL_006, judge: STRONG });
+  // 同一位 004 接著聊的話，這一句會把 8 分補回來（93）。
+  const same = seeded({ temperature: 85, familiarity, aiCount: 2, refill: 8 });
+  assertEquals((await send(same, { judge: STRONG })).score, 93);
+
+  const other = await send(db, { profileId: GIRL_006, judge: STRONG });
+  assertEquals(
+    [other.status, other.score, other.delta],
+    [200, without.score, without.delta],
+  );
+  assertEquals(other.score, 88);
+  assertEquals(db.last(READ).p_profile_id, GIRL_006);
+  assertEquals(db.last(WRITE).p_profile_id, GIRL_006);
   assertEquals(db.last(WRITE).p_expected_heat_refill, null);
-  assertEquals(db.carried, undefined);
-  // 第二句：這一場的帳本已經記著 0，不再看關係列。
-  assertEquals((await send(db, { session: "session-2" })).delta, 1);
+  assertEquals(row(db), [88, 0]);
+  assertEquals(db.sessions.get("session-1")!.refillProfile, GIRL_006);
+
+  // 換回 004：006 那一輪的寫入已經把這一列改成 006 的，004 的 8 分不會回來。
+  const plainBack = seeded({
+    temperature: 88,
+    familiarity: db.sessions.get("session-1")!.familiarity,
+    aiCount: 3,
+  });
+  plainBack.applied = false;
+  const back = await send(db, { judge: STRONG });
+  assertEquals(back.delta, (await send(plainBack, { judge: STRONG })).delta);
+  assertEquals(db.last(WRITE).p_expected_heat_refill, null);
 });
 
-Deno.test("新的一場兩個請求同時進來：接過來的待補只有一個用得到", async () => {
-  const db = seeded();
-  await send(db, { judge: PUSHY });
-  const opener = {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  };
-  const first = prepare(db, opener);
-  const second = prepare(db, opener);
-  const [[a, b]] = await quiet(() => Promise.all([first(), second()]));
-  assertEquals([a.status, b.status], [200, 200]);
-  assertEquals([a.delta, b.delta].sort(), [1, 4]);
-  assertEquals(row(db, "session-2"), [71, 0]);
-});
-
-Deno.test("新的一場第一句沒記到（讀待補失敗）：之後不會回頭去拿上一場的", async () => {
-  const db = seeded();
-  await send(db, { judge: PUSHY });
+Deno.test("同一場換角色、那一輪沒寫進新的那支（讀失敗走舊的）：換回原本的角色也沒有待補", async () => {
+  const db = seeded(KEPT);
   db.fail.set(READ, { result: { error: "TypeError: fetch failed" } });
-  const opener = {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  };
-  assertEquals((await send(db, opener)).delta, 1);
-  assertEquals((await send(db, { session: "session-2" })).delta, 1);
+  await send(db, { profileId: GIRL_006 });
+  assertEquals(row(db), [67, null]);
+  const back = await send(db);
+  assertEquals(back.delta, 1);
 });
 
-Deno.test("這一場的帳本已經開了：只看帳本，存檔那一格就算對得上分數也不拿來用", async () => {
-  const db = seeded({ temperature: 66, familiarity: 54 });
-  (db.thread as Json).recent_facts[HEAT_REFILL_KEY] = {
-    n: 4,
-    t: 66,
-    f: 54,
-    a: 1,
-  };
-  const r = await send(db);
-  assertEquals([r.status, r.delta], [200, 1]);
+Deno.test("同一場換角色、兩個請求同時進來（一個 004、一個 006）：004 的待補最多被 004 用一次，006 用不到", async () => {
+  const db = seeded(KEPT);
+  const mine = prepare(db);
+  const hers = prepare(db, { profileId: GIRL_006 });
+  // 006 先寫：004 那個請求撞到之後，帶回來的是「沒有待補」。
+  const [[b, a]] = await quiet(() => Promise.all([hers(), mine()]));
+  assertEquals([a.status, b.status], [200, 200]);
+  assertEquals([b.delta, a.delta], [1, 1]);
+  assertEquals(row(db), [68, 0]);
+});
+
+Deno.test("新手同一場換角色：前一位留下的待補用不到", async () => {
+  const db = seeded({ mode: "beginner", temperature: 70, familiarity: 30 });
+  const slip = await send(db, {
+    judge: JUDGE({ connection: "defensive", impact: "medium" }),
+  });
+  assertEquals(row(db), [65, 5]);
+  const plain = seeded({
+    mode: "beginner",
+    temperature: 65,
+    familiarity: slip.json.temperature.familiarityScore,
+    aiCount: 2,
+  });
+  plain.applied = false;
+  const strong = { judge: JUDGE({ impact: "strong" }), profileId: GIRL_006 };
+  const without = await send(plain, strong);
+  const other = await send(db, strong);
+  assertEquals([other.status, other.delta], [200, without.delta]);
+  assertEquals(other.delta, 4);
+  assertEquals(row(db), [69, 0]);
+});
+
+Deno.test("每一場從 0 開始：新的一場不接上一場的待補，存檔不寫也不讀那一格", async () => {
+  const db = seeded();
+  await send(db, { judge: PUSHY });
+  assertEquals(row(db), [66, 4]);
+  assertEquals("heatRefill" in db.facts, false);
+  // 存檔裡就算留著舊版寫的那一格、分數也對得上，新的一場照樣不拿來用。
+  db.facts.heatRefill = { n: 4, t: 66, f: db.thread!.familiarity_score, a: 2 };
+  const first = await send(db, {
+    session: "session-2",
+    turns: [{ role: "user", text: LINES[3] }],
+  });
+  assertEquals([first.status, first.score, first.delta], [200, 67, 1]);
   assertEquals(db.last(WRITE).p_expected_heat_refill, null);
-  // 同一份存檔、新的一場：這時才接。
-  const fresh = seeded({ temperature: 66, familiarity: 54 });
-  (fresh.thread as Json).recent_facts[HEAT_REFILL_KEY] = {
-    n: 4,
-    t: 66,
-    f: 54,
-    a: 1,
-  };
-  const first = await send(fresh, {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  });
-  assertEquals(first.delta, 4);
+  assertEquals(row(db, "session-2"), [67, 0]);
 });
 
-Deno.test("換了角色、換了模式、存檔的分數後來被別的寫入改過：都不接", async () => {
-  // 換了角色：這一列是別位她的。
-  const other = seeded();
-  await send(other, { judge: PUSHY });
-  (other.thread as Json).profile_id = "practice_girl_009";
-  const stranger = await send(other, {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  });
-  assertEquals(stranger.status, 200);
-  assertEquals(other.last(WRITE).p_new_heat_refill, 0);
-  // 沒有從 66 度補 4 分：這一場是照 App 帶上來的溫度（30）開的。
-  assert(stranger.score < 66, String(stranger.score));
-
-  // 換了模式（Game 記的，新的一場是新手）。
-  const switched = seeded();
-  await send(switched, { judge: PUSHY });
-  const beginner = await send(switched, {
-    session: "session-2",
-    mode: "beginner",
-    profileId: GIRL.game,
-    turns: [{ role: "user", text: LINES[3] }],
-    judge: JUDGE({ impact: "strong" }),
-  });
-  const control = seeded();
-  await send(control, { judge: PUSHY });
-  control.applied = false;
-  const beginnerPlain = await send(control, {
-    session: "session-2",
-    mode: "beginner",
-    profileId: GIRL.game,
-    turns: [{ role: "user", text: LINES[3] }],
-    judge: JUDGE({ impact: "strong" }),
-  });
-  assertEquals(beginner.status, 200);
-  assertEquals(beginner.delta, beginnerPlain.delta);
-
-  // 計分關著的一輪改了存檔的分數，卻把那一格原樣帶著（對話判斷開著時不認識的欄位會留下）。
-  const stale = seeded();
-  await send(stale, { judge: PUSHY });
-  await send(stale, { env: {} });
-  assertEquals(stale.carried.n, 4);
-  const later = await send(stale, {
-    session: "session-2",
-    turns: [{ role: "user", text: LINES[3] }],
-  });
-  assertEquals(later.delta, 1);
-  assertEquals(stale.carried, undefined);
-});
-
-Deno.test("回到上一場繼續聊：用的是那一場自己帳本上的分數與待補，兩場各算各的，沒有哪一條分數線多補", async () => {
+Deno.test("回到上一場繼續聊：用的是那一場自己帳本上的分數與待補", async () => {
   const db = seeded();
   await send(db, { judge: PUSHY });
   await send(db, {
     session: "session-2",
     turns: [{ role: "user", text: LINES[3] }],
   });
-  assertEquals(row(db, "session-2"), [70, 0]);
-  // 上一場的帳本還停在 66 度、待補 4：那 4 分在這一場的分數線上確實還沒補。
   const back = await send(db);
   assertEquals([back.score, back.delta], [70, 4]);
   assertEquals(row(db), [70, 0]);

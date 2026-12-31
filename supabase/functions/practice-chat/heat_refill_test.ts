@@ -1,6 +1,6 @@
 // 升溫改版 PR 6 的另一張（PRACTICE_HEAT_SCORING）：小失誤補得快。
 //
-// 這裡是規則本身（純函式）：待補怎麼記、怎麼用、換場要接的那一格怎麼寫與讀。從 handler
+// 這裡是規則本身（純函式）：待補怎麼記、怎麼用。從 handler
 // 進、看分數與寫入的在 `heat_refill_handler_test.ts`；資料庫那一支在
 // `heat_refill_migration_postgres_test.ts`。
 import {
@@ -9,12 +9,6 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { applyGameLearningDelta, evaluateGameFsm } from "./game_fsm.ts";
 import { difficultyTuningFor } from "./practice_persona.ts";
-import {
-  buildRelationshipThreadRpcParams,
-  HEAT_REFILL_KEY,
-  parseRelationshipThreadRow,
-  storedHeatRefillSeed,
-} from "./relationship_thread.ts";
 import {
   applyChallengeRewardGate,
   applyLearningClassification,
@@ -324,125 +318,9 @@ Deno.test("新手也一樣：60 度以上沒接住扣分，接好一句先補回
   );
 });
 
-Deno.test("存檔讀回來的待補只認 0 到 8 的整數", () => {
+Deno.test("帳本讀回來的待補只認 0 到 8 的整數", () => {
   for (const ok of [0, 1, 8]) assertEquals(heatRefillFromStored(ok), ok);
   for (const bad of [-1, 9, 1.5, "4", null, undefined, true, Number.NaN, {}]) {
     assertEquals(heatRefillFromStored(bad), null);
   }
-});
-
-// ── 換場要接的那一格（recent_facts.heatRefill）──
-const threadParams = (o: Record<string, unknown> = {}) =>
-  buildRelationshipThreadRpcParams({
-    userId: "user-1",
-    visibleThreadId: "thread-1",
-    profileId: "practice_girl_004",
-    practiceMode: "game",
-    relationshipScore: 50,
-    temperatureScore: 66,
-    familiarityScore: 54,
-    inviteStage: "not_ready",
-    aiTurnCount: 5,
-    ...o,
-  });
-const asRow = (params: ReturnType<typeof threadParams>) =>
-  parseRelationshipThreadRow({
-    profile_id: params.p_profile_id,
-    practice_mode: params.p_practice_mode,
-    temperature_score: params.p_temperature_score,
-    familiarity_score: params.p_familiarity_score,
-    recent_facts: params.p_recent_facts,
-  });
-
-Deno.test("換場的那一格：沒傳就不寫、存檔跟原本逐字相同；有待補才寫，null 把舊的拿掉", () => {
-  const plain = JSON.stringify(threadParams());
-  assert(!plain.includes(HEAT_REFILL_KEY));
-  const stale = { [HEAT_REFILL_KEY]: { n: 4, t: 66, f: 54, a: 4 }, other: 1 };
-  for (const agencyMode of [undefined, "off", "shadow"] as const) {
-    assertEquals(
-      JSON.stringify(
-        threadParams({ agencyMode, existingRecentFacts: stale }),
-      ),
-      plain,
-    );
-    assertEquals(
-      JSON.stringify(
-        threadParams({
-          agencyMode,
-          existingRecentFacts: stale,
-          heatRefill: null,
-        }),
-      ),
-      plain,
-    );
-  }
-  // 對話判斷開著：不認識的欄位原樣帶回（基準的行為）。沒傳＝舊的那一格跟著留下；
-  // 傳 null＝拿掉，其餘欄位與順序不變。
-  const kept = threadParams({ agencyMode: "on", existingRecentFacts: stale });
-  assertEquals(kept.p_recent_facts[HEAT_REFILL_KEY], stale[HEAT_REFILL_KEY]);
-  const dropped = threadParams({
-    agencyMode: "on",
-    existingRecentFacts: stale,
-    heatRefill: null,
-  });
-  assertEquals(
-    JSON.stringify(dropped),
-    JSON.stringify(
-      threadParams({ agencyMode: "on", existingRecentFacts: { other: 1 } }),
-    ),
-  );
-  const fresh = { n: 3, t: 66, f: 54, a: 5 };
-  const written = threadParams({
-    agencyMode: "on",
-    existingRecentFacts: stale,
-    heatRefill: fresh,
-  });
-  assertEquals(written.p_recent_facts[HEAT_REFILL_KEY], fresh);
-});
-
-Deno.test("讀換場的那一格：跟這一列的溫度、熟悉度、輪數、模式都對得上才算，其餘都是 0", () => {
-  const good = threadParams({ heatRefill: { n: 4, t: 66, f: 54, a: 5 } });
-  assertEquals(storedHeatRefillSeed(asRow(good), "game"), 4);
-  // 換了模式不帶。
-  assertEquals(storedHeatRefillSeed(asRow(good), "beginner"), 0);
-  // 換了角色：handler 傳進來的是 null。
-  assertEquals(storedHeatRefillSeed(null, "game"), 0);
-  // 之後有別的存檔改了分數或輪數、卻原樣帶著這一格。
-  for (
-    const moved of [
-      { temperatureScore: 67 },
-      { familiarityScore: 55 },
-      { aiTurnCount: 6 },
-    ]
-  ) {
-    const row = asRow(threadParams({
-      ...moved,
-      agencyMode: "on",
-      existingRecentFacts: good.p_recent_facts,
-    }));
-    assertEquals(storedHeatRefillSeed(row, "game"), 0, JSON.stringify(moved));
-  }
-  // 壞值。
-  for (
-    const bad of [
-      { n: 0, t: 66, f: 54, a: 5 },
-      { n: 9, t: 66, f: 54, a: 5 },
-      { n: 2.5, t: 66, f: 54, a: 5 },
-      { n: "4", t: 66, f: 54, a: 5 },
-      { n: 4, t: "66", f: 54, a: 5 },
-      { n: 4, t: 66, f: 54 },
-      { n: 4 },
-      4,
-      "4",
-      null,
-      [4],
-    ]
-  ) {
-    const row = asRow(threadParams({
-      agencyMode: "on",
-      existingRecentFacts: { [HEAT_REFILL_KEY]: bad },
-    }));
-    assertEquals(storedHeatRefillSeed(row, "game"), 0, JSON.stringify(bad));
-  }
-  assertEquals(storedHeatRefillSeed(asRow(threadParams()), "game"), 0);
 });

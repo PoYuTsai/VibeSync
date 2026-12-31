@@ -123,8 +123,9 @@
 #   tools/practice-difficulty-bakeoff/bakeoff_test.ts 守（假的模型，不連網）。
 # - 練習室升溫改版 PR 6 的另一張「小失誤補得快」（同一個開關；要先套 20261231120000_practice_heat_refill.sql）：
 #   practice-chat/heat_refill_test.ts 守規則本身——規格的例子（70 度 −4、+4、+1）、最多記 8、0 分與不計分的
-#   那一句不動、越界與貶低不記、換場要接的那一格怎麼寫與讀；heat_refill_handler_test.ts 從 handler 一輪接
-#   一輪跑——兩個請求同時進來、同一則重送、寫入被拒絕、不知道寫進去沒有、讀不到、換場、換人、換模式；
+#   那一句不動、越界與貶低不記；heat_refill_handler_test.ts 從 handler 一輪接一輪跑——兩個請求同時進來、
+#   同一則重送、寫入成敗不明就不再寫、函式不存在才走舊的、讀寫永遠不回來也在期限內回 200、同一場換角色
+#   不帶、每一場從 0 開始；
 #   heat_refill_unapplied_golden_test.ts 守「計分開著、migration 還沒套」四面逐位元組等於基準（只多一次
 #   讀不到的待補）。資料庫那一支的 PGlite 版（heat_refill_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
 # - 練習室升溫改版 PR 4（PRACTICE_HEAT_RESPONSE，預設關）：practice-chat/heat_response_test.ts 守規則本身——
