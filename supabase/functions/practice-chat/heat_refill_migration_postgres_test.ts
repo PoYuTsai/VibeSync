@@ -63,12 +63,35 @@ const open = (
     [USER, id, mode, heat, fam],
   );
 
+/**
+ * 等到資料庫的時鐘真的超過這一列待補的戳記（`heat_refill_at`）。PGlite 的時鐘只到毫秒，前一筆
+ * v2／v3 寫入和接下來舊函式的寫入常常落在同一毫秒：兩邊的 `now()` 一樣，舊函式寫過之後戳記
+ * 仍然對得上，待補讀起來還在（基準的 migration 也一樣）。要驗的是「舊函式在之後寫」的情形，
+ * 所以先讓時間前進；下一句的 `now()` 不會早於這裡看到的 `clock_timestamp()`。
+ */
+async function afterRefillStamp(db: PGlite, id: string) {
+  for (let tries = 0; tries < 2000; tries++) {
+    const { rows } = await db.query<{ later: boolean }>(
+      // 透過 to_jsonb 讀那一格：migration 還沒套（欄位不存在）時讀到的是空的，不會出錯。
+      `SELECT COALESCE(
+         clock_timestamp() > max((to_jsonb(s) ->> 'heat_refill_at')::timestamptz), TRUE
+       ) AS later
+       FROM public.practice_chat_sessions s WHERE s.user_id = $1 AND s.session_id = $2`,
+      [USER, id],
+    );
+    if (rows[0].later) return;
+  }
+  throw new Error("資料庫的時鐘一直沒有超過待補的戳記");
+}
+
+/** 舊的計分函式，在這一列最後一筆待補寫入「之後」寫（見 `afterRefillStamp`）。 */
 async function oldWrite(
   db: PGlite,
   id: string,
   expected: [number, number],
   delta: [number, number],
 ) {
+  await afterRefillStamp(db, id);
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT updated, temperature_score, familiarity_score
      FROM public.update_practice_learning_state($1, $2, $3, $4, $5, $6, 'neutral', '')`,
@@ -336,7 +359,7 @@ Deno.test("舊函式改過分數（含 0 分）之後待補失效：預期「沒
   const db = await setup();
   await open(db, "s", "game", 70, 55);
   await write(db, "s", [70, 55], [-4, -1], null);
-  // PGlite 同一條連線裡每一句各自是一筆交易，now() 會前進。
+  // PGlite 同一條連線裡每一句各自是一筆交易；`oldWrite` 會先等時鐘超過待補的戳記。
   assertEquals(await oldWrite(db, "s", [66, 54], [2, 1]), [true, 68, 55]);
   assertEquals(await read(db, "s"), [true, null]);
   assertEquals(await write(db, "s", [68, 55], [4, 2], 4), [
