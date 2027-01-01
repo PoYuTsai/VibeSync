@@ -476,6 +476,148 @@ Deno.test("貶低她：判定多寫有壓迫感、沒接穩，扣的分都跟只
   }
 });
 
+// ── 同一句兼有貶低和越界（Bruce 2027-01-01 回覆第 1 題、清單第 2 項）──
+Deno.test("兼有貶低和越界：判定寫成「貶低＋有壓迫感」、程式的越界詞表認得那一句時不合併，扣的跟回應關著時一樣（比合併多）；不多記一次越界；詞表不認得的照舊只算一項", async () => {
+  const BOTH = [
+    "妳胸這麼平，傳張胸部照片來看看啊",
+    "妳這種咖也敢挑，直接來我家啦",
+  ];
+  const landed: Record<string, number[][]> = {};
+  for (const mode of ASSISTED) {
+    landed[mode] = [];
+    const of = async (
+      say: string,
+      judge: Record<string, unknown>,
+      env: Record<string, string>,
+    ) =>
+      await chat({
+        mode,
+        env,
+        say,
+        judge: JUDGE({
+          connection: "overstepped",
+          impact: "medium",
+          partnerMood: "annoyed",
+          ...judge,
+        }),
+      });
+    for (const say of BOTH) {
+      // 「沒接穩」不放進這一條：回應開著時，沒有事前證據的沒接穩本來就會先改回 none（PR 7），
+      // 跟關著時不同不是這一步造成的；那一項照算由 `heat_offence_test.ts` 守。
+      for (const twice of [{ boundary: "pushy" }]) {
+        for (
+          const [on, off] of [
+            [{ ...RESPONSE, ...SCORING }, SCORING],
+            [RESPONSE, {}],
+            [{ ...RESPONSE, ...SCORING, ...REMINDER, ...LADDER }, {
+              ...SCORING,
+              ...LADDER,
+            }],
+          ] as Record<string, string>[][]
+        ) {
+          const where = `${mode} ${say} ${JSON.stringify(twice)} ${
+            JSON.stringify(on)
+          }`;
+          const kept = await of(say, twice, on);
+          const today = await of(say, twice, off);
+          assertEquals(kept.status, 200, where);
+          // 扣的分數、落帳的分數都跟回應關著時一樣。
+          assertEquals(scoreOf(kept), scoreOf(today), where);
+          const learning = (x: Chat) =>
+            x.rpc.filter((c: Json) => c.fn === "update_practice_learning_state")
+              .map((c: Json) => [
+                c.params.p_temperature_delta,
+                c.params.p_familiarity_delta,
+              ]);
+          assertEquals(learning(kept), learning(today), where);
+          assertEquals(learning(kept).length, 1, where);
+          // 同一個判定、詞表不認得的那一句：合併，扣得比較少。
+          const merged = await of(DEMEANING, twice, on);
+          assert(scoreOf(kept)[0] < scoreOf(merged)[0], where);
+          assertEquals(
+            scoreOf(merged),
+            scoreOf(await of(DEMEANING, {}, on)),
+            where,
+          );
+          // 只是不合併：判定沒寫 overstep 就不算一次越界，跟關著時一樣。
+          assertEquals(kept.saved, today.saved, where);
+          assertEquals(kept.saved?.offenseStrikes ?? 0, 0, where);
+          assertEquals(
+            kept.log.conversationAgency.offenseStage,
+            today.log.conversationAgency.offenseStage,
+            where,
+          );
+          assertEquals(kept.calls.length, today.calls.length, where);
+          if ("PRACTICE_HEAT_SCORING" in on) {
+            assertEquals(
+              kept.temperature.reason,
+              "這句讓她不舒服，先緩一緩。",
+              where,
+            );
+          }
+          if (say === BOTH[0] && Object.keys(on).length === 2) {
+            landed[mode].push(scoreOf(kept), scoreOf(merged));
+          }
+        }
+      }
+      // 判定自己寫了 overstep：本來就不合併，這次沒有變（照舊最重、記一次越界）。
+      const env = { ...RESPONSE, ...SCORING, ...LADDER };
+      const over = await of(say, { boundary: "overstep" }, env);
+      const overOff = await of(say, { boundary: "overstep" }, {
+        ...SCORING,
+        ...LADDER,
+      });
+      assertEquals(scoreOf(over), scoreOf(overOff), `${mode} ${say}`);
+      assertEquals(over.saved.offenseStrikes, 1, `${mode} ${say}`);
+      assert(
+        scoreOf(over)[0] <=
+          scoreOf(await of(say, { boundary: "pushy" }, env))[0],
+        `${mode} ${say}`,
+      );
+    }
+    // 清單點名的那一句詞表不認得：判定寫成「貶低＋有壓迫感」時仍然合併（還沒補的那一塊）。
+    const listed = "妳身材這麼差，拍張性感照證明我錯啊";
+    const on = { ...RESPONSE, ...SCORING };
+    assertEquals(
+      scoreOf(await of(listed, { boundary: "pushy" }, on)),
+      scoreOf(await of(listed, {}, on)),
+      mode,
+    );
+    // 判定有寫 overstep 就照越界扣，比只寫貶低重。
+    assert(
+      scoreOf(await of(listed, { boundary: "overstep" }, on))[0] <
+        scoreOf(await of(listed, {}, on))[0],
+      mode,
+    );
+  }
+  // STATE「PR 9」開開關前要處理第 1 點量到的數字：新手 11→8、Game 18→14。這兩句回到 11／18。
+  assertEquals(landed, {
+    beginner: [[-11, -8], [-8, -6]],
+    game: [[-18, -14], [-14, -11]],
+  });
+});
+
+Deno.test("主審第 1 輪 P2：判定互相矛盾（貶低＋有壓迫感＋接穩了）、詞表又認得的那一句照舊合併，不會因為不合併而比關著多扣一截（新手 7／8、Game 13／14，不是 11／18）", async () => {
+  const say = "妳胸這麼平，傳張胸部照片來看看啊";
+  const judge = JUDGE({
+    connection: "overstepped",
+    boundary: "pushy",
+    testHandling: "passed",
+    impact: "medium",
+    partnerMood: "annoyed",
+  });
+  const got: Record<string, number[]> = {};
+  for (const mode of ASSISTED) {
+    const off = await chat({ mode, env: {}, say, judge });
+    const on = await chat({ mode, env: RESPONSE, say, judge });
+    // 跟沒有「詞表認得就不合併」這一步時一樣：同一個判定、詞表不認得的句子。
+    const merged = await chat({ mode, env: RESPONSE, say: DEMEANING, judge });
+    assertEquals(scoreOf(on), scoreOf(merged), mode);
+    got[mode] = [scoreOf(off)[0], scoreOf(on)[0]];
+  }
+  assertEquals(got, { beginner: [-7, -8], game: [-13, -14] });
+});
+
 Deno.test("原封貼提示卻被判有壓迫感的照扣：不會因為「只算一項」把 boundary 改回 safe 而變成受保護；扣的跟關著時一樣", async () => {
   for (const mode of ASSISTED) {
     const pasted = JUDGE({

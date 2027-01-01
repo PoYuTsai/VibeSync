@@ -82,8 +82,8 @@ Deno.test("溫度階：三種難度都是開場 +8 度升第一階（43／36／2
 });
 
 // ── 骰子表 ──
-Deno.test("骰子表：24 格裡多說一句的格數，安靜 3／6／9、中間 6／9／11、主動 8／11／12", () => {
-  assertEquals(DICE, 24);
+Deno.test("骰子表：20 格裡多說一句的格數，安靜 3／6／9、中間 6／9／11、主動 8／11／12", () => {
+  assertEquals(DICE, 20);
   const count = (
     initiative: number,
     lane: HeatLane,
@@ -135,8 +135,8 @@ Deno.test("骰子表：24 格裡多說一句的格數，安靜 3／6／9、中�
     }
   }
   assertEquals([5 >> 1, 1 >> 1], [2, 0]);
-  // 雜湊值很大、或是負數（32 位元溢位）也落在 24 格裡。
-  for (const hash of [0xffffffff, -1, 24, 2 ** 31]) {
+  // 雜湊值很大、或是負數（32 位元溢位）也落在 20 格裡。
+  for (const hash of [0xffffffff, -1, 20, 24, 2 ** 31]) {
     const move = heatMoveFor({
       lane: 3,
       initiative: 4,

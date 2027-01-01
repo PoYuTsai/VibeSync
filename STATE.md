@@ -2,6 +2,36 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 照 Bruce 2027-01-01 回覆改：分數那幾題
+
+- 分支 `claude/practice-bruce-scoring`，從 `main` `828407f49` 開。依據：`~/work/vibesync-review-archive/2026-12-30-practice-heat-reference/Bruce的回覆-20270101.md` 第一節 1–4 題與第二節「待補怎麼記」。R2（分數、migration），要送跨家族主審。沒有改 App、沒有新增模型呼叫、沒有套 migration。
+- **兼有貶低和越界（第 1 題，開關 `PRACTICE_HEAT_RESPONSE`）**：判定寫了 overstep 的本來就不合併、照越界扣（沒改）。新增：判定寫成「貶低＋有壓迫感」、而程式既有的越界詞表（`looksBoundaryCrossing`，沒有加字）認得那一句時，`withOneOffence` 不合併，扣的跟回應關著時一樣（新手 −11、Game −18；合併是 −8／−14）。只是不合併，不把 boundary 改成 overstep，不多記一次越界。判定同時寫「接穩了」的那一句照舊合併（主審第 1 輪 P2：不合併會比關著多扣一截）。**還剩**：清單點名的「妳身材這麼差，拍張性感照證明我錯啊」詞表不認得（沒有「性感照」、超過「身材…照」四個字的範圍），判定誤標時仍會少扣；詞表誤中（例如「妳身材照片很假」）時那一句照關著時的扣法，比合併多扣。
+- **好感多說一句 24 格→20 格（第 4 題，開關 `PRACTICE_HEAT_RESPONSE`）**：`heat_response.ts` 的 `DICE`。骰面只有一個，三階一起變。離線重量（`heat_response_plan_test.ts`「每 10 輪…」）：第三階 1.69／2.31／2.10（原 1.47／1.83／1.73；規格 1.7–2／2.1–2.6／2.1–2.6）；第二階 1.20／2.13／1.91（規格 1–1.5／1.5–2／1.7–2.3，中間那組略高於上緣）；第一階 0.59／1.44／1.54（規格 0.5–0.7／1.1–1.5／1.3–1.7）。
+- **待補照實際少掉的度數記（第二節，開關 `PRACTICE_HEAT_SCORING`）**：**改了還沒套用的 migration `20261231120000_practice_heat_refill.sql`**（沒有新增第二支檔）。多一支函式 `update_practice_learning_state_v3`：最後一個參數是 `p_heat_refill_rule TEXT`（`track`／`keep`／`clear`），新的待補由函式照它這一筆實際寫入的溫度變化算（一輪上限、0–100 夾住之後），跟分數同一句 UPDATE、同一組比對條件。新版 Edge 只打 v3、只送做法（`heatRefillRuleFor`），寫入後拿帶回來的溫度用同一條式子核對，對不上當成敗不明；v3 不存在就照原本走舊函式。2 度被扣 4 分記 2；0 度沒掉分不留待補。
+  - **v2 原樣留著**（主審第 1 輪 P1）：`update_practice_learning_state_v2` 的本體、簽名、GRANT 跟 `828407f49` 逐字相同（PGlite 測試釘住本體 md5 `b398810755b19735b91490ad4c6ffea0`），給還沒換版的 Edge 用；換掉它的話舊版會退回舊函式、把有效待補弄失效。套用後要驗與回滾的函式是三支（讀取、v2、v3）。混版期間舊版那幾輪仍照「判定扣幾分」記（舊版原本的行為）。
+- **確認現況（第 2、3 題）**：每場從 0、不跨場（既有測試）；有急事又接住她的那一句照平常打折後的分數加、待補不用也不減（新增 handler 測試：Game 66 度待補 4，那一句 +1、平常接好的一句 +4）。Bruce 寫「照常加分」、清單寫「只拿打折後的分數」：程式現況是後者（＝沒有待補時的平常加法）。
+- 骰面改 20 格連帶改的兩處「開關開著」的測試期望（關著的比對一個都沒動）：`heat_probe_handler_test.ts` 兩條看提醒視窗的測試改用 70 度時不會擲中的句子（原句在 Game 70 度現在會擲中「多說一句」，擲中的那一輪不開視窗）；`agency_flag_off_equivalence_test.ts` PR 7 那張表「聊得順／game／style開」的 `reminded` 改成只有新手那一案（同一個原因；句子沒換、golden 沒重印）。
+- 驗證見本次回報；本機 PostgreSQL 16 演練腳本的改版在 `/tmp/claude-1000/s/779668589234/scratchpad/scoring/pgtools/`；第 2 輪的版本在 `~/work/vibesync-review-archive/2027-01-01-practice-bruce-scoring/tools-r2/`（`rehearse.py` 新版 159 項、`rehearse_v2_as_base.py` 是 2026-12-31 的原腳本只換埠號，83 項原封不動全過）。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+分支 `claude/practice-bruce-scoring`，基準 `828407f49`。封存 `~/work/vibesync-review-archive/2027-01-01-practice-bruce-scoring/`（演練腳本在 `tools-r2/`）。
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `15bed691b` | `959e0a567f614b3e8fe1a6955523361ec068e02583fbda6920c7b8ec061c63a8` | `73a2c32a0e38d6ab15227df861336a3c38a1ab4c9c504c115a65eeec933c499e` | BLOCKED（換掉 v2 簽名，混版時舊 Edge 退回舊函式使待補失效） |
+| 2 | `7def9ea5887a0eb556a0323a1313821769b37150` | `5d84ed6ca08fe048723bb03ed1c0131332481eb7b25b145e52190f5c44baa471` | `22f580b3bf8cbe98a5f3d96eba43faebd86244bd7c9ec8f3851f2d6684e9d14b` | APPROVED_WITH_RISK |
+
+- 第 2 輪之後只有一個測試檔的 commit（`944a6fd4b`：PGlite 測試等資料庫時鐘前進，改前 6/20、改後 25/25），執行期程式與 migration 相對審過的 head 零差異。
+- 主審確認：三支開關全關 1,440 組對拍差異 0；兩版 handler 接 PGlite 混版 390 次請求全部 200、扣點符合預期；v2 與基準逐字相同。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘：
+  1. P2：24 格改 20 格後，貼近指令長度上限的長對話可能間接多一次她那一則的重寫（多一次模型呼叫、不多扣）。
+  2. P2：待補有效與否看兩個時間戳相等；同一位用戶同一場兩次寫入落在同一微秒時，舊函式寫過之後待補仍被當成有效（最多多補 8 度）。基準的 migration 就有。
+  3. 清單例句「妳身材這麼差，拍張性感照證明我錯啊」越界詞表不認得，判定誤標時仍少扣；沒有升成真的越界（不計封鎖）。待 Bruce。
+  4. 混版期間舊 Edge 仍照判定扣幾分記待補（上限 8），舊版換完即消失。
+- migration `20261231120000_practice_heat_refill.sql` 現在建立三支函式（讀取、v2、v3），**仍未套用**；套用要 Eric 授權，開 `PRACTICE_HEAT_SCORING` 前才需要。
+
 ## 「她要認得自己說過的話」PR 3（只做文字那一半）
 
 - 分支 `claude/practice-self-consistency-pr3`，疊在 PR 2（`64763eb19`）上。開關 `PRACTICE_SELF_CONSISTENCY`（正式環境已是 `true`，部署即生效）。沒有 migration、沒有改 App。

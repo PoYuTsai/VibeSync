@@ -129,6 +129,9 @@ async function observe(c: Case) {
       update_practice_learning_state_v2: [{
         error: MISSING("update_practice_learning_state_v2"),
       }],
+      update_practice_learning_state_v3: [{
+        error: MISSING("update_practice_learning_state_v3"),
+      }],
       ...(c.conflict
         ? {
           update_practice_learning_state: [{

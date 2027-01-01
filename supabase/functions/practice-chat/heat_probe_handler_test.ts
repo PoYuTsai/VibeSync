@@ -53,6 +53,11 @@ const OPENING: PracticeTurn[] = [
   { role: "ai", text: "真的 我手套都忘了帶" },
 ];
 const PLAIN = "後來我都改點無糖拿鐵了";
+/**
+ * 70 度時新手與 Game 都沒有擲中「好感多說一句」的平常一句：擲中的那一輪不開探他的視窗。骰面從
+ * 24 格改成 20 格（Bruce 2027-01-01）之後，`PLAIN` 在 Game 70 度會擲中，要看視窗的測試改用這句。
+ */
+const PLAIN_NO_ROLL = "後來我都改點半糖拿鐵了";
 const said = (...texts: string[]): PracticeTurn[] => {
   const turns = [...OPENING];
   for (const [i, text] of texts.entries()) {
@@ -262,7 +267,7 @@ const savedOf = (r: Chat) => ({
 // ── 開關 ──
 Deno.test("三支開關八種組合都跑：只開提醒＝什麼都不變（有沒有計分都一樣）；回應開著再開提醒，只多那一行提醒與 log 的一格；亂填、test（一般帳號）都當沒開", async () => {
   for (const mode of MODES) {
-    const turns = said(PLAIN);
+    const turns = said(PLAIN_NO_ROLL);
     const probe = live(turns, { recent: [true, true] });
     const run8 = (env: Record<string, string>, email?: string) =>
       chat({ mode, turns, probe, env, heat: 70, ...(email ? { email } : {}) });
@@ -1341,7 +1346,7 @@ Deno.test("模型呼叫次數：PR 7 沒有多任何一種呼叫，最壞還是�
 // ── log ──
 Deno.test("log：只多三格（window／answer／null、布林、布林），沒有她的指令文字；沒有本輪回應方式的輪次不多任何一格", async () => {
   for (const mode of MODES) {
-    const turns = said(PLAIN);
+    const turns = said(PLAIN_NO_ROLL);
     const r = await chat({
       mode,
       env: { ...RESPONSE, ...REMINDER },
