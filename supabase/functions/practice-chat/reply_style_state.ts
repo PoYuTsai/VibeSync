@@ -4,7 +4,7 @@
 // 不存文字、不存分數。舊 thread 沒有這個 key＝初始狀態；壞資料一律當初始狀態。
 
 import { parseProbeState, type ProbeState } from "./heat_response.ts";
-import { herInviteAnswer, sheOpensUpForSure } from "./invite_reading.ts";
+import { herAnswerToHim, sheOpensUpForSure } from "./invite_reading.ts";
 import type { RelationshipStage } from "./temperature.ts";
 import {
   REPLY_ACTS,
@@ -162,7 +162,8 @@ export function storedHeatStyleState(
  * - 她明說「還不想見面」：不管這輪原本請她怎麼回都記。
  * - 記下之後，這一場都記得；她願意見面了（`sheOpensUp`），或換新的一場
  *   （`styleStateForSession`），才解除。
- * 「以後也不要再約我」另外記在整段關係上（`inviteStoppedAfterReply`），換場、換模式都還在。
+ * 「以後也不要再約我」另外記在整段關係上（`inviteStoppedAfterGuardedReply`），換場、換模式都還在。
+ * 「當朋友就好」「我有男朋友了」、回他邀約的「沒興趣」跟「還不想見面」同一種（Bruce 2027-01-01）。
  */
 function declinedAfterReply(
   before: boolean,
@@ -171,7 +172,8 @@ function declinedAfterReply(
   turns: readonly PracticeTurn[],
 ): boolean {
   if (sheOpensUpForSure(turns, reply)) return false;
-  const answer = herInviteAnswer(reply);
+  // 連同他上一句一起看：他在約、她回「沒興趣」也是這一場先不約（Bruce 2027-01-01 第 6 題）。
+  const answer = herAnswerToHim(turns, reply);
   return before || answer === "declined" || answer === "never" ||
     (plannedNo && answer === "flat_no");
 }

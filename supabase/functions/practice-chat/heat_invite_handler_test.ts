@@ -699,6 +699,121 @@ Deno.test("「以後也不要約」換場、換模式都記得；換人不帶；
   }
 });
 
+// ── Bruce 2027-01-01 的裁決（第 6、7 題）：整輪跑一次，看存檔真的寫了什麼、她下一輪讀到什麼 ──
+const BRUCE_NOT_HER_INVITE = [
+  "我才不要跟你出去",
+  "誰要跟你一起去",
+  "我不想跟你一起吃飯",
+  "我們不適合見面",
+  "我們一起吃飯不太好吧",
+  "我們沒有要一起去吧",
+  "我沒有興趣跟你一起去逛街",
+  "你出門記得帶行動電源",
+  "我改變主意了，頭髮留長比較好整理",
+];
+
+Deno.test("第 7 題：清單九句都不會讓她忘記拒絕——這一場的不要照樣記得、「以後也不要約」照樣留著，下一輪她讀到的仍是說過不要", async () => {
+  const declined = new Talk();
+  await declined.say(INVITE, { reply: NO_MEETING });
+  const never = new Talk();
+  await never.say(INVITE, { reply: NEVER, judge: FLAT });
+  for (const reply of BRUCE_NOT_HER_INVITE) {
+    // 他在約、他在聊天，兩種都一樣。
+    for (const line of [INVITE, "最近有一間新開的拉麵"]) {
+      const t = declined.clone();
+      const r = await t.say(line, { reply, judge: GOOD });
+      assertEquals(r.style.priorDecline, true, reply);
+      assertEquals(r.style.declinedIn, heatSessionKey("session-1"), reply);
+      const next = await t.say("好 那聊別的", { judge: GOOD });
+      assert(REFUSING.includes(next.invite!), `${reply} ${next.invite}`);
+
+      const n = never.clone();
+      const kept = await n.say(line, { reply, judge: GOOD });
+      assertEquals(kept.wrote.inviteStopped, true, reply);
+      const after = await n.say("好 那聊別的", { judge: GOOD });
+      assert(REFUSING.includes(after.invite!), `${reply} ${after.invite}`);
+      assertEquals(after.wrote.inviteStopped, true, reply);
+    }
+  }
+});
+
+Deno.test("第 6 題：「當朋友就好」「我有男朋友了」、回他邀約的「沒興趣」記成這一場先不約；新的一場重新算；平常說沒興趣、對電影沒興趣不記", async () => {
+  for (
+    const [line, reply] of [
+      [INVITE, "我們還是當朋友就好"],
+      ["妳平常都跟誰出去", "我們還是當朋友就好"],
+      [INVITE, "我有男朋友了"],
+      ["妳平常都跟誰出去", "我有男朋友了"],
+      [INVITE, "沒興趣"],
+    ] as const
+  ) {
+    const t = new Talk();
+    const r = await t.say(line, { reply, judge: FLAT });
+    assertEquals(r.style.priorDecline, true, `${line} ${reply}`);
+    assertEquals(r.style.declinedIn, heatSessionKey("session-1"), reply);
+    // 跟「還不想見面」同一種：不寫「以後也不要約」。
+    assertEquals("inviteStopped" in r.wrote, false, reply);
+    const same = await t.say("好 那聊別的", { judge: GOOD });
+    assert(REFUSING.includes(same.invite!), `${reply} ${same.invite}`);
+    assertEquals(same.style.priorDecline, true, reply);
+    // 新的一場重新算。
+    const fresh = t.clone().newSession("session-2", false);
+    const first = await fresh.say("嗨 今天好嗎", { judge: GOOD });
+    assert(!REFUSING.includes(first.invite!), `${reply} ${first.invite}`);
+    assertEquals(first.style.priorDecline, false, reply);
+  }
+  // 不記：他沒在約時的「沒興趣」；回他的邀約但講的是電影。
+  for (
+    const [line, reply] of [
+      ["妳喜歡看電影嗎", "沒興趣"],
+      ["妳喜歡看電影嗎", "我對電影沒興趣"],
+      ["這週六下午一起看電影？", "我對電影沒興趣"],
+    ] as const
+  ) {
+    const t = new Talk();
+    const r = await t.say(line, { reply, judge: FLAT });
+    assertEquals(r.style.priorDecline, false, `${line} ${reply}`);
+    assertEquals("declinedIn" in r.style, false, `${line} ${reply}`);
+  }
+});
+
+Deno.test("Bruce 2027-01-01 這幾題在開關關著時不作用：她說什麼都不讀——同一個存檔、同一句他的話，她回清單裡任何一句，寫回去的存檔都跟她回「嗯嗯」一樣", async () => {
+  const replies = [
+    ...BRUCE_NOT_HER_INVITE,
+    "好啊",
+    "我改變主意了",
+    "我們還是當朋友就好",
+    "我有男朋友了",
+    "沒興趣",
+    "不然禮拜六一起去吃？",
+  ];
+  for (
+    const env of [
+      STYLE_AND_AGENCY,
+      { PRACTICE_REPLY_STYLE_ENABLED: "true" },
+      {},
+    ] as Record<string, string>[]
+  ) {
+    // 存檔裡先有這一場的不要與以後也不要約（開著時記下的）。
+    const seeded = new Talk();
+    await seeded.say(INVITE, { reply: NEVER, judge: FLAT });
+    for (const line of [INVITE, "最近有一間新開的拉麵"]) {
+      const control = seeded.clone();
+      control.env = env;
+      const base = await control.say(line, { reply: "嗯嗯", judge: FLAT });
+      for (const reply of replies) {
+        const t = seeded.clone();
+        t.env = env;
+        const r = await t.say(line, { reply, judge: FLAT });
+        assertEquals(r.wrote, base.wrote, `${line} ${reply}`);
+        // 她讀到的指令、判定收到的 system 也一樣（這一輪她還沒回，當然不受她的回覆影響；
+        // 這裡守的是「他的那一句」不會走到新的認字）。
+        assertEquals(r.her, base.her, `${line} ${reply}`);
+      }
+    }
+  }
+});
+
 Deno.test("開關關著：存檔裡已經有的「以後也不要約」原樣留著、她不讀；回覆風格那一份照今天只留原本三格；再打開照樣記得", async () => {
   const t = new Talk({ heat: 45, familiarity: 45 });
   await t.say("妳住哪", { reply: "住哪我不想講欸", judge: HURT });
