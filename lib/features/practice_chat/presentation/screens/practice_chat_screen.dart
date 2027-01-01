@@ -3895,11 +3895,11 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('再要一次提示？'),
-        // 只給方向的那一種不勸他收手，也不扣聊天額度（伺服器 costDeducted 0），字照規格。
+        // 只給方向的那一種不勸他收手。再按一次若還是只有方向，不扣聊天額度（伺服器
+        // costDeducted 0）；這次寫出能用的句子就照扣 1 則。字照 Bruce 2027-01-01 第 14 題。
         content: Text(
           widget.state.hintIsGuidanceOnly
-              ? '這輪的方向已經給了：接著她剛才的話聊。\n'
-                  '再按一次仍會用掉 1 顆提示（不扣聊天額度），結果大概差不多。'
+              ? '再按一次會用掉 1 顆提示。如果還是只有方向，不扣聊天額度；如果給了可以傳的句子，會扣 1 則。'
               : '這輪已判定沒有可以送出的句子，教練建議先收手。\n'
                   '再按一次仍會用掉 1 顆提示、扣 1 則額度，而且判定大概率不會變。',
         ),
@@ -4031,7 +4031,9 @@ class _HintCoachPanelState extends State<_HintCoachPanel> {
                                     : const [
                                         // 價格標籤：不設顏色，按鈕停用時一起變灰。
                                         TextSpan(
-                                          text: ' 扣 1 則',
+                                          // Bruce 2027-01-01 第 14 題：只給一句方向的
+                                          // 那一顆不扣聊天額度，所以寫「最多」。
+                                          text: ' 最多扣 1 則',
                                           style: TextStyle(fontSize: 12),
                                         ),
                                       ],

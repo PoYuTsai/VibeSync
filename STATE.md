@@ -31,6 +31,27 @@
   3. 清單例句「妳身材這麼差，拍張性感照證明我錯啊」越界詞表不認得，判定誤標時仍少扣；沒有升成真的越界（不計封鎖）。待 Bruce。
   4. 混版期間舊 Edge 仍照判定扣幾分記待補（上限 8），舊版換完即消失。
 - migration `20261231120000_practice_heat_refill.sql` 現在建立三支函式（讀取、v2、v3），**仍未套用**；套用要 Eric 授權，開 `PRACTICE_HEAT_SCORING` 前才需要。
+## 照 Bruce 2027-01-01 回覆改：提示的固定講評與兩處文案
+
+- 分支 `claude/practice-bruce-hint-hold`，基準 `828407f49`。沒有 migration。
+- A（伺服器）：「只給一句方向」而且講評整段都在教他約時，回應的 `coaching` 換成 Bruce 給的固定一段。只對帶 `acceptsGuidanceOnlyHint` 的新版請求、`PRACTICE_HEAT_RESPONSE` 生效時；存檔仍存原稿。**目前的 App 在只給一句方向時不顯示講評，所以畫面上看不到**（已列給 Bruce）。
+- B（App 文案）：提示按鈕改「提示 最多扣 1 則」（Game「攻略 最多扣 1 則」），所有用戶都看得到；再按一次提示的確認框照 Bruce 定稿。要新 build。
+- 沒做：舊提示重抓（`shouldRefetchStoredHint`）。照規格字面做會讓開關關著時的提示每次回到練習室都要再按一次；做法待 Eric／Bruce 決定。
+- 驗證：Edge 契約 6,089 passed；`flutter analyze` 無問題；練習室 Flutter 測試 2,689 passed。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2027-01-01-practice-bruce-hint-hold/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `a9e9373d3dad5feec2313e9e45540a46c39b3b94` | `14b6c07f691565a906c315755a72298b1233a8480ccbb10bbe47d63cfaba6642` | `104ca7d28d00789e31c474b7b4bab4e5c715d20fc4cd46cedfe3a3f7b4119323` | APPROVED_WITH_RISK |
+
+- 主審確認：1,176 組對拍全部 200；關著或舊版請求逐位元組相同；只有符合條件的 72 組 `coaching` 不同且都過 App 解析合約；扣點、模型次數、存檔相同。B 只有字串改動。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘：P3 既有測試替身固定回 `did_charge: true`，新增測試只驗扣點參數（主審另用正確替身驗 168 組無誤）。升溫沒開時按鈕也寫「最多扣 1 則」而實際一定扣 1 則；最窄螢幕加放大字級時左邊「Hint 剩 N 顆」較易被截成「…」。
+
+---
 
 ## 「她要認得自己說過的話」PR 3（只做文字那一半）
 

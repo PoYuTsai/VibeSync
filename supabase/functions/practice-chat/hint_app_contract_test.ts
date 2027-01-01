@@ -23,6 +23,7 @@ import {
   isBlankForApp,
 } from "./hint_app_contract.ts";
 import { HINT_QUALITY_SCHEMA_VERSION } from "./hint_prefetch.ts";
+import { GUIDANCE_ONLY_COACHING } from "./invite_hold_serving.ts";
 
 // deno-lint-ignore no-explicit-any
 type Json = any;
@@ -202,6 +203,18 @@ function fixtureCases(): Case[] {
     payload({
       replies: [],
       noPasteableReason: "她想先聊聊。接著她剛才的話聊就好。",
+      noPasteableKind: "guidance",
+      costDeducted: 0,
+    }),
+    null,
+  );
+  // Bruce 2027-01-01 第 13 題：只給一句方向、講評整段都在教他約時送出去的固定那一段。
+  add(
+    "只給一句方向、講評是固定那一段",
+    payload({
+      replies: [],
+      coaching: GUIDANCE_ONLY_COACHING,
+      noPasteableReason: "她說過先不要見面。接著她剛才的話聊就好。",
       noPasteableKind: "guidance",
       costDeducted: 0,
     }),

@@ -8,10 +8,16 @@ import {
   assertEquals,
   assertStrictEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
-import { HOLD_GUIDANCE, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
+import {
+  HOLD_GUIDANCE,
+  MAX_COACHING_LENGTH,
+  REFUSED_TOPIC_GUIDANCE,
+} from "./hint.ts";
+import { hintContentRejectedByApp } from "./hint_app_contract.ts";
 import {
   debriefFieldHasContent,
   debriefForHold,
+  GUIDANCE_ONLY_COACHING,
   hintForHold,
 } from "./invite_hold_serving.ts";
 import {
@@ -414,6 +420,96 @@ Deno.test("hintForHold・一張都不剩：送了 acceptsGuidanceOnlyHint 的拿
     declined: "她說過先不要見面。接著她剛才的話聊就好。",
     wary: "她現在有點不舒服，先不約。接著她剛才的話聊就好。",
   });
+});
+
+Deno.test("Bruce 2027-01-01 第 13 題・只給一句方向那一份的講評：整段都在教他約（每一句都被拿掉）才換成固定那一段，一字不差；還有剩的用剩下的、沒有東西要拿掉的用原講評、原講評是空字串照舊；Game 帶固定標籤的句子留著所以不換；還剩一張卡的那一份整段被拿光仍保留原講評；沒送新欄位的請求原稿同一個物件", () => {
+  // 一字不差（Bruce 的回覆原文），而且過得了長度上限、App 的解析、自己這一套過濾。
+  assertEquals(
+    GUIDANCE_ONLY_COACHING,
+    "她現在還不想見面，先不急著約。接著她剛才的話聊，讓她聊得自在。",
+  );
+  assert(GUIDANCE_ONLY_COACHING.length <= MAX_COACHING_LENGTH);
+  assertEquals(
+    withoutHeldAdvice(GUIDANCE_ONLY_COACHING),
+    GUIDANCE_ONLY_COACHING,
+  );
+  const allInviting = [reply(INVITING, "direct_invite_ready")];
+  // [名稱, 原講評, 送出去的講評]
+  const cases: [string, string, string][] = [
+    // 正例：每一句都在教他約、激她、把她的「不」說成心動。
+    ["一句、教他約", "下次再約她。", GUIDANCE_ONLY_COACHING],
+    [
+      "兩句都教他約",
+      "下次直接約她週六見面。過兩天再約她一次。",
+      GUIDANCE_ONLY_COACHING,
+    ],
+    ["激她", "你再激她一下。", GUIDANCE_ONLY_COACHING],
+    [
+      "教他約＋說她嘴硬",
+      "下次再約她。她只是嘴硬，明明就心動了。",
+      GUIDANCE_ONLY_COACHING,
+    ],
+    ["拿光以後只剩空白", "下次再約她。\n", GUIDANCE_ONLY_COACHING],
+    // 反例：還有剩＝剩下的那幾句。
+    ["前面有一句別的", "她說想睡飽。下次再約她。", "她說想睡飽。"],
+    [
+      "Game：帶固定標籤的句子留著（不管寫什麼）",
+      "Game 心法：她還在觀望。下次再約她。速約任務：下次直接約她喝咖啡。",
+      "Game 心法：她還在觀望。速約任務：下次直接約她喝咖啡。",
+    ],
+    [
+      "Game：只有帶標籤的一句，寫的是約",
+      "速約任務：下次直接約她喝咖啡。",
+      "速約任務：下次直接約她喝咖啡。",
+    ],
+    // 反例：沒有東西要拿掉＝原講評。
+    ["沒在教他約", COACHING, COACHING],
+    [
+      "叫他先別約",
+      "她說先不要見面，這輪先不要約她。",
+      "她說先不要見面，這輪先不要約她。",
+    ],
+    ["只有空白（沒有句子被拿掉）", "  ", "  "],
+    // 反例：原講評本來就是空字串（不是「整段都在教他約」）。
+    ["空字串", "", ""],
+  ];
+  for (const [name, coaching, said] of cases) {
+    for (const hold of HOLDS) {
+      const original = stored(allInviting, coaching);
+      const before = JSON.stringify(original);
+      const now = hintForHold(original, hold, true);
+      assertEquals(now.guidanceOnly, true, name);
+      assertEquals(now.hint, {
+        ...original,
+        replies: [],
+        coaching: said,
+        noPasteableReason: HOLD_GUIDANCE[hold],
+        noPasteableKind: "guidance",
+      }, name);
+      // 送出去的那一份（講評有字的）App 收得下。
+      if (coaching.trim() !== "") {
+        assertEquals(hintContentRejectedByApp(now.hint), null, name);
+      }
+      // 原稿不被改到（存檔存的是它）；沒送新欄位的請求拿到原稿同一個物件。
+      assertEquals(JSON.stringify(original), before, name);
+      assertStrictEquals(hintForHold(original, hold, false).hint, original);
+      // 她沒有不談邀約：原稿同一個物件。
+      assertStrictEquals(hintForHold(original, null, true).hint, original);
+    }
+  }
+  // 還剩一張卡的那一份：講評整段被拿光仍保留原講評（Bruce 只點名只給方向的那一種）。
+  for (const hold of HOLDS) {
+    const kept = hintForHold(
+      stored([
+        reply(INVITING, "direct"),
+        reply(FINE, "build", "steady"),
+      ], "下次再約她。"),
+      hold,
+      true,
+    );
+    assertEquals(kept.guidanceOnly, false);
+    assertEquals(kept.hint.coaching, "下次再約她。");
+  }
 });
 
 Deno.test("請求多的那一欄 acceptsGuidanceOnlyHint：只有布林 true 才算；沒帶、false、字串、數字、物件、陣列都當沒帶（連 key 都不放），不回 400；聊天與拆解卡帶了也不受影響", () => {
