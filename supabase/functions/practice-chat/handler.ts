@@ -108,7 +108,17 @@ import {
   OWN_WORDS_REWRITE_INSTRUCTION,
   type TurnResponsePlan,
 } from "./turn_response_plan.ts";
-import { partnerDisownedOwnWords } from "./own_words.ts";
+import {
+  partnerDisownedTerm,
+  partnerDisownedTermInPreviousReply,
+} from "./own_words.ts";
+import {
+  SELF_MIXUP_DEBRIEF_GROUPS,
+  SELF_MIXUP_HINT_GROUPS,
+  selfMixupDebriefNote,
+  selfMixupHintNote,
+  selfMixupsInTranscript,
+} from "./self_mixup.ts";
 import {
   heatStyleBeforeTurn,
   nextReplyStyleState,
@@ -2146,6 +2156,12 @@ async function judgeLearningState(opts: {
    * 照 PR 3 原本的讀法，不改已經有的行為。
    */
   heatOtherCharacter?: boolean;
+  /**
+   * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她這一則或上一則把自己先說的詞當成他講的，
+   * 這是那個詞。有這個 key＝觸發：判斷器的 user 訊息尾端多一行（逐字稿裡她先寫過哪個詞）。
+   * 只多那一行：分數、心情、每一道閘的算法都不看這個 key。省略＝prompt 逐字不變。
+   */
+  selfMixupTerm?: string;
 }): Promise<LearningJudgement> {
   // 難度接線（槓桿 A）：正負 delta 倍率在新手與 Game 都會套（Game 之後再乘
   // applyGameLearningDelta 自己的放大倍率），作用域內解析一次。
@@ -2616,6 +2632,9 @@ async function judgeLearningState(opts: {
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
         ...(opts.selfConsistency ? { selfConsistency: true } : {}),
+        ...(opts.selfMixupTerm !== undefined
+          ? { selfMixupTerm: opts.selfMixupTerm }
+          : {}),
         ...(opts.scorePremiseGate ? { premiseEnabled: true } : {}),
         // PR 9：照提示回不該比今天更容易被扣——貼提示的那一句，不加三級冒犯那一段。
         ...(opts.probe
@@ -4983,6 +5002,8 @@ export function createPracticeChatHandler(
       // 這一發的 prompt 放了引用的貼文：失敗時被打回的候選不存原文（#168 主審第 1 輪
       // P2）。宣告在 try 外，catch 才看得到。
       let hintQuotedPostInjected = false;
+      /** PRACTICE_SELF_CONSISTENCY（規格第 5 項）：這一發的提示點名了幾組她搞混的原句。 */
+      let hintSelfMixupQuotes = 0;
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放 latch 的路（查詢本身不丟例外）。
         const hintQuotedMoment = hintQuotedMomentLookup === null
@@ -5011,6 +5032,14 @@ export function createPracticeChatHandler(
         const hintPromptStyle = heatFeelingOn && heatThreadExists
           ? storedHeatStyleState(heatThreadFacts)
           : null;
+        // PRACTICE_SELF_CONSISTENCY（規格第 5 項）：她最近兩則把自己說過的話當成他講的，就把
+        // 她的原句點名給教練（跟拆解卡同一份原句）。這一列是別位角色的那一輪不看：逐字稿裡
+        // 她的話可能是別位角色說的。沒有就是空字串，指令逐位元組不變。
+        const hintSelfMixups = selfConsistencyOn && !threadProfileMismatch
+          ? selfMixupsInTranscript(request.turns, SELF_MIXUP_HINT_GROUPS)
+          : [];
+        const hintSelfMixupNote = selfMixupHintNote(hintSelfMixups);
+        hintSelfMixupQuotes = hintSelfMixupNote ? hintSelfMixups.length : 0;
         const baseHintMessages = buildHintMessages({
           allowNoPasteableReply: request.acceptsNoPasteableHint === true,
           // 最後一顆球要順手鋪場景（Eric 2026-08-11）：回合下限最高只到 P4，
@@ -5036,6 +5065,7 @@ export function createPracticeChatHandler(
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
           // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
           ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+          ...(hintSelfMixupNote ? { selfMixupNote: hintSelfMixupNote } : {}),
           ...hintHeatOptions,
           // PR 8：只改這一份指令——換成跟她、判斷器同一套說法（`probeGuide`），以及她現在
           // 願意到哪、談不談邀約（`heatState`，只讀這位角色自己的存檔；換了角色、沒有那一列
@@ -5559,6 +5589,10 @@ export function createPracticeChatHandler(
         personaId: request.profile.personaId,
         difficulty: request.profile.difficulty,
         costDeducted: deducted,
+        // 規格第 5 項：提示點名了她搞混的原句才有這個 key（只記數量）。
+        ...(hintSelfMixupQuotes > 0
+          ? { selfMixupQuotes: hintSelfMixupQuotes }
+          : {}),
       });
       if (requestIsPrefetch) {
         return jsonResponse(hintPrefetchAck());
@@ -5969,6 +6003,8 @@ export function createPracticeChatHandler(
         });
       // 同提示：這一發放了引用的貼文時，失敗的候選不存原文（#168 主審第 1 輪 P2）。
       let debriefQuotedPostInjected = false;
+      /** PRACTICE_SELF_CONSISTENCY（規格第 5 項）：這張拆解卡點名了幾組她搞混的原句。 */
+      let debriefSelfMixupQuotes = 0;
       try {
         // 放在 try 裡：萬一出錯也走下面同一條釋放的路（查詢本身不丟例外）。
         const debriefQuotedMoment = debriefQuotedMomentLookup === null
@@ -5989,6 +6025,18 @@ export function createPracticeChatHandler(
           quotedPostEvidence: debriefQuotedPostPrompt(debriefQuotedMoment),
         };
         debriefQuotedPostInjected = debriefQuotedMoment !== null;
+        // PRACTICE_SELF_CONSISTENCY（規格第 5 項）：整場裡她把自己說過的話當成他講的地方，
+        // 把她的原句點名給教練（Game 也帶）。這一列是別位角色的不看。沒有就是空字串。
+        const debriefSelfMixups = selfConsistencyOn && !threadProfileMismatch
+          ? selfMixupsInTranscript(request.turns, SELF_MIXUP_DEBRIEF_GROUPS)
+          : [];
+        const debriefSelfMixupNote = selfMixupDebriefNote(debriefSelfMixups);
+        debriefSelfMixupQuotes = debriefSelfMixupNote
+          ? debriefSelfMixups.length
+          : 0;
+        const debriefSelfMixup = debriefSelfMixupNote
+          ? { selfMixupNote: debriefSelfMixupNote }
+          : {};
         const baseDebriefMessages = buildDebriefMessages(
           request.turns,
           request.profile,
@@ -6019,6 +6067,7 @@ export function createPracticeChatHandler(
               ...debriefQuotedPost,
               // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
               ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+              ...debriefSelfMixup,
             }
             : {
               partnerState: partnerStateFromLedger(ledger) ??
@@ -6034,6 +6083,7 @@ export function createPracticeChatHandler(
               ...debriefQuotedPost,
               // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
               ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+              ...debriefSelfMixup,
             },
         );
         const debriefFactualEvidence = hintTrustedFactualEvidence({
@@ -6278,6 +6328,10 @@ export function createPracticeChatHandler(
           ? {
             photoDenialQuotes: partnerPhotoDenialQuotes(request.turns).length,
           }
+          : {}),
+        // 規格第 5 項：拆解卡點名了她搞混的原句才有這個 key（只記數量）。
+        ...(debriefSelfMixupQuotes > 0
+          ? { selfMixupQuotes: debriefSelfMixupQuotes }
           : {}),
       });
       if (debriefQualityFindingCodes.length > 0) {
@@ -6775,6 +6829,17 @@ export function createPracticeChatHandler(
     let selfConsistencySkipped: "prompt_budget" | null = null;
     /** PRACTICE_SELF_CONSISTENCY：這一輪本輪計畫多的那一行是哪一種（沒有就是 null）。 */
     let ownWordsLine: "quoted" | "reminder" | null = null;
+    /**
+     * PRACTICE_SELF_CONSISTENCY（規格第 5 項）：**送出去的那一則**把哪個詞賴給他（送出前檢查
+     * 命中、沒救回來）。重寫成功的那一輪送出去的是乾淨的，這裡是 null。
+     */
+    let selfDisownSentTerm: string | null = null;
+    /**
+     * 她上一則賴掉的那個詞：指令那一份算過就直接用（`previousDisownedTerm`），沒算過是
+     * undefined，要用時再算一次。這一輪不認她自己的話（開關沒生效、換了角色、指令貼近上限
+     * 退回）時固定是 null。
+     */
+    let selfDisownPreviousTerm: string | null | undefined = null;
     /** Phase 4.5a 刀 3：整輪一支生成模型都沒打（forced `read_only`）。 */
     const noModelCalled = () =>
       chatModelCalls.haiku + chatModelCalls.deepseek === 0;
@@ -6940,6 +7005,9 @@ export function createPracticeChatHandler(
       // 下面每一處都走不到）。逐字稿兩邊說過的話只在 bundle 裡組一次，這裡直接用。
       const ownWordsNow = chatPromptBundle.ownWords ?? null;
       ownWordsLine = ownWordsNow?.line ?? null;
+      selfDisownPreviousTerm = ownWordsNow
+        ? ownWordsNow.previousDisownedTerm
+        : null;
       selfConsistencySkipped = chatPromptBundle.selfConsistencySkipped ?? null;
       // conversation-agency-v1（Codex P1）：獨立於 responsePlan，replyStyle 關閉
       // 或角色沒有 mapping 時一樣有值。
@@ -7029,6 +7097,8 @@ export function createPracticeChatHandler(
         readOnlyAllowedThisTurn: boolean;
         /** 重寫那一發的逾時。 */
         timeoutMs: number;
+        /** 第一發賴掉的那個詞。 */
+        term: string;
       } | null = null;
       /** 送第一發那一句：把它當時的旁路狀態一起還原，telemetry 講的才是送出去的那一句。 */
       const serveSelfDisownBackup = (
@@ -7041,6 +7111,7 @@ export function createPracticeChatHandler(
         shapeTruncatedBubbles = backup.shapeTruncatedBubbles;
         readOnlyAllowedThisTurn = backup.readOnlyAllowedThisTurn;
         selfDisownOutcome = outcome;
+        selfDisownSentTerm = backup.term;
       };
       /** 這一發的逾時：平常是單發上限；重寫那一發照剩餘時間夾。 */
       const attemptTimeoutMs = () =>
@@ -7266,10 +7337,12 @@ export function createPracticeChatHandler(
           // PRACTICE_SELF_CONSISTENCY 送出前檢查：跟上面的結構後檢查同一個位置，看的就是
           // 真的要送出去的那串字。server 自己送的固定字串（已讀、已封鎖）不看。
           if (ownWordsNow && !offenseBlockedTurn && !readOnlyTurn) {
-            const disowned = partnerDisownedOwnWords(
+            // 同一個判斷，順便留下是哪個詞（規格第 5 項評分器那一行要用，不再比第二次）。
+            const disownedTerm = partnerDisownedTerm(
               candidate,
               ownWordsNow.history,
             );
+            const disowned = disownedTerm !== null;
             if (selfDisownBackup) {
               // 這一發是重寫。又命中就送第一發；乾淨就送這一發。
               if (disowned) {
@@ -7280,7 +7353,9 @@ export function createPracticeChatHandler(
               }
               break;
             }
-            if (disowned) {
+            if (disownedTerm !== null) {
+              // 下面除了「留備份、再打一發」以外，每一條都是照送這一則。
+              selfDisownSentTerm = disownedTerm;
               if (attempt >= CHAT_GENERATION_ATTEMPTS) {
                 // 第一發被既有守門丟掉了，這已經是第二發：不再打，照送並留紀錄。
                 selfDisownOutcome = "kept_first_no_attempt";
@@ -7294,7 +7369,10 @@ export function createPracticeChatHandler(
                   // 重寫那一發（原指令＋固定的重寫指令）會超過指令上限：不重寫、照送。
                   selfDisownOutcome = "kept_first_prompt_budget";
                 } else if (remainingMs >= MIN_ATTEMPT_BUDGET_MS) {
+                  // 還不知道送哪一則：重寫乾淨就沒有，送回第一發時由 `serveSelfDisownBackup` 補上。
+                  selfDisownSentTerm = null;
                   selfDisownBackup = {
+                    term: disownedTerm,
                     reply: candidate,
                     chatModelUsed,
                     stageDirectionRepairs,
@@ -7444,8 +7522,29 @@ export function createPracticeChatHandler(
           )));
 
     let temperature: LearningJudgement | null = null;
+    /**
+     * PRACTICE_SELF_CONSISTENCY（規格第 5 項）這一輪有沒有觸發、是哪一種。觸發＝她送出去的
+     * 這一則，或她的上一則，把自己先說的詞當成他講的。只在有分數的模式、這一輪有認她自己
+     * 的話時才看（開關沒生效、指令貼近上限退回、換了角色都不看：`threadProfileMismatch`
+     * 那一輪逐字稿裡她的話可能是別位角色說的，一律不觸發）。觸發只做一件事：評分器的
+     * user 訊息尾端多一行；分數、心情、落帳的算法都不看它。
+     */
+    let selfMixupTrigger: "this_turn" | "previous" | "both" | null = null;
     // Phase 5 WP6：封鎖輪一支模型都不打，逐輪分類器也不例外。
     if (assistedMode && currentTemperature !== null && !offenseBlockedTurn) {
+      let selfMixupTerm: string | null = null;
+      if (selfConsistencyOn && !threadProfileMismatch) {
+        // 指令那一份沒算過她上一則（他這一則已經引用她的話時不算）才在這裡算一次。
+        const previousTerm = selfDisownPreviousTerm === undefined
+          ? partnerDisownedTermInPreviousReply(request.turns)
+          : selfDisownPreviousTerm;
+        selfMixupTerm = selfDisownSentTerm ?? previousTerm;
+        selfMixupTrigger = selfDisownSentTerm !== null
+          ? previousTerm !== null ? "both" : "this_turn"
+          : previousTerm !== null
+          ? "previous"
+          : null;
+      }
       try {
         temperature = await judgeLearningState({
           deps,
@@ -7474,6 +7573,7 @@ export function createPracticeChatHandler(
           agencyReadOnly: readOnlyTurnServed,
           agencyOffenseCold: offenseTurn?.stage === "cold",
           ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+          ...(selfMixupTerm !== null ? { selfMixupTerm } : {}),
           // Phase 3.5：跟 chat prompt 同一份記憶／貼文餵分類器（旗標 off 不用）。
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
@@ -7850,6 +7950,8 @@ export function createPracticeChatHandler(
             : { selfConsistencyPolicy: SELF_CONSISTENCY_POLICY_VERSION }),
           ...(ownWordsLine ? { ownWordsLine } : {}),
           ...(selfDisownOutcome ? { selfDisown: selfDisownOutcome } : {}),
+          // 規格第 5 項：她自己搞混的那一輪或下一輪才有這個 key（只有 enum）。
+          ...(selfMixupTrigger ? { selfMixup: selfMixupTrigger } : {}),
         }
         : {}),
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。

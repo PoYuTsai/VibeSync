@@ -300,6 +300,10 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/self_consistency_own_words_test.ts \
   supabase/functions/practice-chat/self_consistency_rewrite_handler_test.ts \
   supabase/functions/practice-chat/self_consistency_prompt_limit_baseline_test.ts \
+  supabase/functions/practice-chat/self_mixup_test.ts \
+  supabase/functions/practice-chat/self_mixup_trigger_handler_test.ts \
+  supabase/functions/practice-chat/self_mixup_baseline_test.ts \
+  supabase/functions/practice-chat/self_mixup_trigger_baseline_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \
