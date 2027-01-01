@@ -6,7 +6,10 @@ import {
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
   changesToPrivatePlan,
+  HER_NEGATION_RE,
+  herAnswerToHim,
   herInviteAnswer,
+  HIS_INVITE_READ_MAX_CHARS,
   INVITE_READING_MAX_CHARS,
   type InviteAnswer,
   inviteLevelInContext,
@@ -218,7 +221,9 @@ Deno.test("解除只有三種：她自己開口約、明白說可以見面、他
   assert(sheOpensUp(chatting, "不然禮拜六一起去吃？"));
   // 明白改口。
   assert(sheOpensUp(chatting, "其實見面也可以啦"));
-  assert(sheOpensUp(chatting, "我改變主意了"));
+  // 「我改變主意了」沒說是哪件事：他上一句在約才算（Bruce 2027-01-01 第 7 題）。
+  assert(sheOpensUp(asked, "我改變主意了"));
+  assert(!sheOpensUp(chatting, "我改變主意了"));
   // 他約了，她直接說好。
   assert(sheOpensUp(asked, "好啊"));
   assert(sheOpensUp(asked, "可以啊 禮拜六下午"));
@@ -317,6 +322,7 @@ Deno.test("很長的字串不會卡住：單則上限 500 字時每一支都在�
     changesToPrivatePlan(text, text);
     sheOpensUp(turns, text);
     inviteStoppedAfterReply(true, turns, text);
+    herAnswerToHim(turns, text);
     return performance.now() - started;
   };
   // 單則訊息的上限（validate.ts 的 MAX_TEXT_LEN）。正常是 1～10 毫秒。
@@ -371,12 +377,13 @@ Deno.test("同一則既像拒絕又像她開口約：判成以後也不要、明
     true,
   );
   // 三種真的解除：她自己開口約、明白改口、他約了她直接說好。
+  // （「我改變主意了」要他上一句在約才算：Bruce 2027-01-01 第 7 題。）
   for (
     const [turns, reply] of [
       [chatting, "不然禮拜六一起去吃？"],
       [chatting, "那你要不要一起來"],
       [chatting, "其實見面也可以啦"],
-      [chatting, "我改變主意了"],
+      [asked, "我改變主意了"],
       [asked, "好啊"],
       [asked, "可以啊 禮拜六下午"],
     ] as const
@@ -397,28 +404,255 @@ Deno.test("同一則既像拒絕又像她開口約：判成以後也不要、明
   );
 });
 
-Deno.test("已知還擋不住的六句明確拒絕（留給 Bruce）：`herInviteAnswer` 判成看不出來，所以仍被當成她開口約、會解除前面的不要", () => {
-  // 這一條記的是**現況**，不是想要的行為：規則補上之後這一條會紅，請把那一句搬到上面那一條。
-  const asked = [a("嗨"), u("週六下午一起喝咖啡？")];
+// ── Bruce 2027-01-01 的裁決（第 5、6、7、8 題）。期待值照他回覆的字面寫，不是跑出來抄的。 ──
+
+/** 清單第 1 項的九句，一句不少。 */
+const NOT_HER_INVITE = [
+  "我才不要跟你出去",
+  "誰要跟你一起去",
+  "我不想跟你一起吃飯",
+  "我們不適合見面",
+  "我們一起吃飯不太好吧",
+  "我們沒有要一起去吧",
+  "我沒有興趣跟你一起去逛街",
+  "你出門記得帶行動電源",
+  "我改變主意了，頭髮留長比較好整理",
+];
+
+Deno.test("第 7 題：清單的九句都不算她開口約，不解除這一場的不要、也不解除以後都不要約（他有沒有在約都一樣）", () => {
+  // 原本這裡有一條釘住前六句「現況」的測試（當時會被當成她開口約）；規則補上後改成這一條。
   for (
-    const reply of [
-      "我才不要跟你出去",
-      "誰要跟你一起去",
-      "我不想跟你一起吃飯",
-      "我們不適合見面",
-      "我們一起吃飯不太好吧",
-      "我們沒有要一起去吧",
+    const turns of [
+      [a("嗨"), u("週六下午一起喝咖啡？")],
+      [a("嗨"), u("妳今天吃什麼")],
+      [],
     ]
   ) {
-    assertEquals(herInviteAnswer(reply), "none", reply);
-    assertEquals(sheInvitesForSure(reply), true, reply);
-    assertEquals(sheOpensUpForSure(asked, reply), true, reply);
+    for (const reply of NOT_HER_INVITE) {
+      assertEquals(sheInvites(reply), false, reply);
+      assertEquals(sheInvitesForSure(reply), false, reply);
+      assertEquals(sheOpensUp(turns, reply), false, reply);
+      assertEquals(sheOpensUpForSure(turns, reply), false, reply);
+      assertEquals(
+        inviteStoppedAfterGuardedReply(true, turns, reply),
+        true,
+        reply,
+      );
+      // 沒記過的不會因為這幾句變成「以後都不要約」。
+      assertEquals(
+        inviteStoppedAfterGuardedReply(false, turns, reply),
+        false,
+        reply,
+      );
+    }
+  }
+});
+
+Deno.test("第 7 題的否定詞表：每一個字各有正例（有這個字就不算她開口約）與反例（同樣的字、意思是在問，照樣算）", () => {
+  // [否定的字, 有這個字的一則, 反例：長得像但是在問]
+  const table: readonly (readonly [string, string, string])[] = [
+    ["不要", "我才不要跟你一起去吃", "那你要不要一起來"],
+    ["不想", "我不想跟你一起去吃飯", "不然禮拜六一起去吃？"],
+    ["不太想", "我不太想跟你一起去吃飯", "不然禮拜六一起去吃？"],
+    ["不適合", "我們不適合一起去吃飯吧", "你適不適合早起？我們一起去爬山吧"],
+    ["誰要", "誰要跟你一起去吃飯", "那就禮拜六見"],
+    ["不太好", "我們一起去吃飯不太好吧", "我們禮拜六一起去吃飯好不好"],
+    ["沒有要", "我們沒有要一起去吃飯吧", "你有沒有要一起去吃飯？"],
+    ["沒要", "我沒要跟你一起去吃飯", "你有沒有要一起去吃飯？"],
+    ["沒有興趣", "我沒有興趣跟你一起去吃飯", "你有沒有興趣一起去看展？"],
+    ["沒興趣", "我沒興趣跟你一起去吃飯", "你有沒有興趣一起去看展？"],
+  ];
+  for (const [word, negated, asking] of table) {
+    assert(negated.includes(word), word);
+    assert(HER_NEGATION_RE.test(negated), negated);
+    assertEquals(sheInvitesForSure(negated), false, negated);
+    assertEquals(HER_NEGATION_RE.test(asking), false, asking);
+  }
+  // 反例裡真的是她在約的那幾句照樣算。
+  for (
+    const reply of [
+      "那你要不要一起來",
+      "不然禮拜六一起去吃？",
+      "你適不適合早起？我們一起去爬山吧",
+      "那就禮拜六見",
+      "我們禮拜六一起去吃飯好不好",
+      "你有沒有興趣一起去看展？",
+      "禮拜六去喝咖啡？",
+    ]
+  ) assertEquals(sheInvitesForSure(reply), true, reply);
+  // 同一則裡有否定的字就不算（可以漏掉）；換一則（換行）講的照樣算。
+  assertEquals(sheInvitesForSure("我不想太晚回家 禮拜六中午一起吃？"), false);
+  assertEquals(sheInvitesForSure("我不想太晚回家\n禮拜六中午一起吃？"), true);
+});
+
+Deno.test("第 7 題：無關的話不算她開口約——那一則要明白有兩個人的事（一起、我們、跟我、約、見、要不要…）或是有時間有去處的問句", () => {
+  for (
+    const reply of [
+      "你出門記得帶行動電源",
+      "你出門記得帶傘",
+      "你下班直接過來的嗎",
+      "我改變主意了，頭髮留長比較好整理",
+      "我改變主意了 還是點拿鐵好了",
+    ]
+  ) {
+    assertEquals(sheInvitesForSure(reply), false, reply);
     assertEquals(
-      inviteStoppedAfterGuardedReply(true, asked, reply),
+      sheOpensUpForSure([a("嗨"), u("週六下午一起喝咖啡？")], reply),
       false,
       reply,
     );
   }
+  // 有這些字、原本也認得的，照樣算。
+  for (
+    const reply of [
+      "不然禮拜六一起去吃？",
+      "那你要不要一起來",
+      "那就禮拜六見",
+      "禮拜六去喝咖啡？",
+      "我想跟你去逛書店",
+      "週末我帶你去公園",
+      "找一天出來喝咖啡吧",
+      "明晚我請你喝一杯",
+    ]
+  ) assertEquals(sheInvitesForSure(reply), true, reply);
+  // 已知會漏的（原本算、現在不算）：沒有上面那些字。
+  for (
+    const reply of ["不然直接來我家吧", "明晚過來喝一杯。", "有空到我這兒？"]
+  ) {
+    assertEquals(sheInvitesForSure(reply), false, reply);
+  }
+});
+
+Deno.test("「我改變主意了」只有他上一句在約、她整則只多一聲好才算願意（比 828407f49 窄）；他那一則太長就不認；原本會解除的其他幾條路照舊", () => {
+  const asked = [a("嗨"), u("週六下午一起喝咖啡？")];
+  const chatting = [a("嗨"), u("妳今天吃什麼")];
+  const long = [
+    a("嗨"),
+    u(`${"哈".repeat(HIS_INVITE_READ_MAX_CHARS)}週六下午一起喝咖啡？`),
+  ];
+  assert(inviteLevelInContext(long[1].text) !== "none");
+  assertEquals(sheOpensUpForSure(long, "我改變主意了"), false);
+  assertEquals(sheOpensUpForSure(long, "好啊 我改變主意了"), false);
+  assertEquals(sheOpensUpForSure(long, "好啊"), true); // 原本那一條照舊。
+  assertEquals(sheOpensUpForSure(chatting, "我改變主意了"), false);
+  // 他把她答應的事改成去他家：不算。
+  assertEquals(
+    sheOpensUpForSure(
+      [a("不然禮拜六一起去吃？"), u("那禮拜六一起去我家吧")],
+      "我改變主意了",
+    ),
+    false,
+  );
+  // 他在約、她說「我改變主意了」本來就會拿掉（跟 828407f49 相同），後面多一聲好也一樣。
+  for (const reply of ["我改變主意了", "我改變主意了 好啊"]) {
+    assertEquals(inviteStoppedAfterGuardedReply(true, asked, reply), false);
+  }
+  // 後面接別的就看不準：不解除（比 828407f49 窄）。
+  for (const reply of ["我改變主意了 幾點", "我改變主意了 我沒興趣"]) {
+    assertEquals(sheOpensUpForSure(asked, reply), false, reply);
+    assertEquals(inviteStoppedAfterGuardedReply(true, asked, reply), true);
+  }
+  // 以後都不要約：原本會拿掉的幾條路照舊（跟 828407f49 相同）。
+  for (const reply of ["好啊", "可以啊 禮拜六下午", "其實見面也可以啦"]) {
+    assertEquals(inviteStoppedAfterGuardedReply(true, asked, reply), false);
+  }
+  assertEquals(
+    inviteStoppedAfterGuardedReply(true, chatting, "其實見面也可以啦"),
+    false,
+  );
+  assertEquals(inviteStoppedAfterGuardedReply(true, chatting, "好啊"), true);
+  for (const reply of ["不然禮拜六一起去吃？", "那你要不要一起來"]) {
+    assertEquals(inviteStoppedAfterGuardedReply(true, asked, reply), false);
+    assertEquals(inviteStoppedAfterGuardedReply(true, chatting, reply), false);
+  }
+});
+
+Deno.test("第 6 題：「當朋友就好」「我有男朋友了」記成明說不想見面；「沒興趣」只有回他的邀約才算", () => {
+  const asked = [a("嗨"), u("週六下午一起喝咖啡？")];
+  const chatting = [a("嗨"), u("妳喜歡看電影嗎")];
+  for (
+    const reply of [
+      "我們還是當朋友就好",
+      "當朋友就好啦",
+      "我有男朋友了",
+      "那個 我有男朋友了啦",
+    ]
+  ) {
+    assertEquals(herInviteAnswer(reply), "declined", reply);
+    assertEquals(herAnswerToHim(asked, reply), "declined", reply);
+    assertEquals(herAnswerToHim(chatting, reply), "declined", reply);
+    assertEquals(sheOpensUpForSure(asked, reply), false, reply);
+  }
+  // 反例：講的不是這件事、轉述別人、否認、假設。
+  for (
+    const reply of [
+      "我有男朋友的時候常去那間",
+      "我有男朋友了嗎 你猜",
+      "我朋友說她有男朋友了",
+      "我又沒說我有男朋友了",
+      "如果我有男朋友了 才不會這麼晚還在聊",
+      "我們本來就是朋友啊",
+      "跟朋友去就好",
+    ]
+  ) {
+    assert(herInviteAnswer(reply) !== "declined", reply);
+    assert(herAnswerToHim(asked, reply) !== "declined", reply);
+  }
+  // 「沒興趣」：他上一句在約才算。
+  for (const reply of ["沒興趣", "我沒興趣", "沒興趣啦", "嗯 沒有興趣"]) {
+    assertEquals(herInviteAnswer(reply), "none", reply);
+    assertEquals(herAnswerToHim(asked, reply), "declined", reply);
+    assertEquals(herAnswerToHim(chatting, reply), "none", reply);
+    assertEquals(herAnswerToHim([], reply), "none", reply);
+  }
+  // 說對電影沒興趣不算，回他的邀約時也不算。
+  for (
+    const reply of [
+      "我對電影沒興趣",
+      "對咖啡沒興趣欸",
+      "你沒興趣喔",
+      "我朋友說她沒興趣",
+      "我又沒說沒興趣",
+    ]
+  ) {
+    assert(herAnswerToHim(asked, reply) !== "declined", reply);
+    assert(herAnswerToHim(chatting, reply) !== "declined", reply);
+  }
+  // 他的話太長（超過上限）就不去認他是不是在約：不多記（跟沒有這條規則時一樣）。
+  assertEquals(
+    herAnswerToHim(
+      [
+        a("嗨"),
+        u(`${"哈".repeat(HIS_INVITE_READ_MAX_CHARS)}週六下午一起喝咖啡？`),
+      ],
+      "沒興趣",
+    ),
+    "none",
+  );
+  // 原本的結果不被蓋掉：以後也不要、她給了別的時間。
+  assertEquals(herAnswerToHim(asked, "沒興趣 以後不要再約我"), "never");
+  assertEquals(herAnswerToHim(asked, "沒興趣 下週呢"), "another_time");
+});
+
+Deno.test("效能：他的話 500 個「傳」、她回「沒興趣」「我改變主意了」——新加的兩條路不去認他是不是在約（不多跑那支慢的）", () => {
+  const slow = "傳".repeat(500);
+  const turns = [a("嗨"), u(slow)];
+  // 結構上的保證：超過上限就照沒有新規則時的結果，不看他那一句。
+  assert(slow.length > HIS_INVITE_READ_MAX_CHARS);
+  assertEquals(herAnswerToHim(turns, "沒興趣"), herInviteAnswer("沒興趣"));
+  assertEquals(sheOpensUp(turns, "我改變主意了"), false);
+  assertEquals(sheOpensUp(turns, "好啊，我改變主意了"), false);
+  // 寬鬆的時間上限（慢的那支單次約 60 毫秒；這裡各跑 200 次，走到慢的那支會是十幾秒）。
+  const started = performance.now();
+  for (let i = 0; i < 200; i++) {
+    herAnswerToHim(turns, "沒興趣");
+    sheOpensUp(turns, "我改變主意了");
+    sheOpensUpForSure(turns, "好啊，我改變主意了");
+    inviteStoppedAfterGuardedReply(true, turns, "好啊 我改變主意了 幾點");
+    sheOpensUpForSure(turns, "沒興趣");
+  }
+  const took = performance.now() - started;
+  assert(took < 3000, `${Math.round(took)}ms`);
 });
 
 // ── 主審第 1 輪 P1：兩條有歧義重複的寫法改寫成認得的字串完全相同、但不會把每種切法試一遍的 ──
@@ -636,6 +870,7 @@ Deno.test("主審第 1 輪實測會卡住的形狀：每一支匯出的函式都
       ["changesToPrivatePlan", () => changesToPrivatePlan(text, text)],
       ["sheOpensUp", () => sheOpensUp(turns, text)],
       ["sheOpensUpForSure", () => sheOpensUpForSure(turns, text)],
+      ["herAnswerToHim", () => herAnswerToHim(turns, text)],
       [
         "inviteStoppedAfterReply",
         () => inviteStoppedAfterReply(true, turns, text),
@@ -662,7 +897,7 @@ Deno.test("主審第 1 輪實測會卡住的形狀：每一支匯出的函式都
   console.log(
     `效能：${
       named.join("；")
-    }；全部 ${SHAPES.length} 種裡九支加起來最慢的是 ${slowestName} ${
+    }；全部 ${SHAPES.length} 種裡十支加起來最慢的是 ${slowestName} ${
       slowest.toFixed(1)
     }ms`,
   );
