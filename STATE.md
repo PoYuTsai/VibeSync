@@ -2,6 +2,33 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 照 Bruce 2027-01-01 回覆改：認字，只收緊的那一半
+
+- 分支 `claude/practice-bruce-decline-tighten`，基準 `828407f49`。只改 `invite_reading.ts`、`reply_style_state.ts`。只在 `PRACTICE_HEAT_RESPONSE` 生效時作用；沒有 migration、沒有改 App。
+- 做了的（Bruce 第 6、7 題）：她那一則有否定字（不要、不想／不太想、不適合、誰要、不太好、沒有要、沒興趣）或沒有兩個人的字，就不算她開口約；「我改變主意了」要他上一句在約、她整則只多一聲好才算；「當朋友就好／做朋友就好／我有男朋友了／我有男友」記成這一場先不約；整句的「沒興趣」只在他上一句在約時記。
+- **沒做、留給下一張的**（會放寬的規則）：「行啊／可以見面啊」算答應（第 5 題）、「去醫院」算急事、「看法」不算在約、好感問句不擋（第 8 題）。前一個分支 `claude/practice-bruce-recognition` 含這些，兩輪主審都擋（封存 `~/work/vibesync-review-archive/2027-01-01-practice-bruce-recognition/`：r1 封包 `3dcc4c3e091ee297d941810a15644d2324203d0b27f8ff855c0a2a68e2b3da64`／回覆 `cb36e5e562165e7210a945dfbe52cc451cc1bacba2aa518a63f04402cb7fc3da`；r2 `5d4b9db911a5ead8fdae22075489fb7755d898a73a40ad5fd352d885250d40b8`／`fc478639fa8c20334fbe6d6622d58480b4acbfb06e0c1c6307235802a126f8cd`），照規則拆小，該分支不合併。
+- 驗證：Edge 契約 6,095 passed；對基準的離線對照（函式層 27,951 句 × 5 種上文、整輪 10,935 組、開關關著 13,590 組）違反 0。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2027-01-01-practice-bruce-decline-tighten/`（對照腳本在 `tools/`）：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `45ba95d69181bb3265b1d35b80816dfd56c5e19a` | `3830c5de7d58627f7c1ea91c6c3b608b2dd1f1d9445abfe310aad714aa71ebb2` | `42eec0efa953e6ad6a42821073774c0d829185353dfd7abd65e354d7b5fda748` | APPROVED_WITH_RISK |
+
+- 主審確認：三支開關全關差異 0（另以正確開關名補跑 2,718 組）；單向收緊屬實（含特殊標點、零寬字元、長字串、多泡泡共 73,288 組，無逆向解除、他的邀約判讀不變）。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘（**開 `PRACTICE_HEAT_RESPONSE` 前要處理或接受**）：
+  1. P2：第一場她說「我有男朋友了」，第二場首輪關掉升溫再開回來，舊拒絕會被記到第二場（關閉路徑留 `priorDecline`、丟 `declinedIn`，既有）。換角當輪舊角色的邀約句可讓新角色的「沒興趣」漏記。
+  2. P2：多記拒絕後，下一輪「只給方向」的提示若講評含 U+0085 這類字元，200 變 503（不扣）；兩張都在約時回 200、聊天扣 0，但用掉一顆提示而 App 拒收。
+  3. P2：他輸入極長（500 個「傳」）而她回「好啊，來我家吧」時，存檔判讀 0.02→約 58 毫秒；「好啊，沒興趣」仍會判讀他兩次。
+  4. P2：指令長度變動 −69～+90 字，對話剛好跨過 79,900 字分界時，「重寫她賴帳那一則」會翻面（模型多或少一次；不重寫時可能連帶解除拒絕）。開回應開關前補這兩個方向的邊界測試。
+  5. P3：對照腳本 `compare_flags_off.ts` 的 agency 開關名稱寫錯（主審已用正確名稱補跑）。
+  6. 寧可漏的邀約：「不然直接來我家吧」「明晚過來喝一杯」、同則有否定字的真邀約。待 Bruce。
+
+---
+
 ## 「她要認得自己說過的話」PR 3（只做文字那一半）
 
 - 分支 `claude/practice-self-consistency-pr3`，疊在 PR 2（`64763eb19`）上。開關 `PRACTICE_SELF_CONSISTENCY`（正式環境已是 `true`，部署即生效）。沒有 migration、沒有改 App。
