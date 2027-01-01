@@ -333,7 +333,19 @@ export function partnerDisownedOwnWords(
   reply: string,
   history: OwnWordsHistory,
 ): boolean {
-  if (history.her.length === 0) return false;
+  return partnerDisownedTerm(reply, history) !== null;
+}
+
+/**
+ * 同一個判斷，回傳命中的那個詞（她自己先說過、這一則卻當成他講的或否認講過的 X）；沒命中
+ * 是 null。規格第 5 項（分數、拆解卡、提示）要知道是哪個詞。回傳的詞一定是 `history.her`
+ * 裡逐字出現的一段（情況 1 最長 `MAX_QUOTE_LEN`、情況 2 最長 `MAX_ECHO_LEN`）。
+ */
+export function partnerDisownedTerm(
+  reply: string,
+  history: OwnWordsHistory,
+): string | null {
+  if (history.her.length === 0) return null;
   const text = reply.length > REPLY_SCAN_LIMIT
     ? reply.slice(0, REPLY_SCAN_LIMIT)
     : reply;
@@ -350,7 +362,7 @@ export function partnerDisownedOwnWords(
         attributed && containsExact(history.her, quote.value) &&
         !containsExact(history.his, quote.value)
       ) {
-        return true;
+        return quote.value;
       }
     }
   }
@@ -360,15 +372,17 @@ export function partnerDisownedOwnWords(
   if (from < text.length && OPEN_QUOTES.includes(text[from])) from++;
   const to = wordRunEnd(text, from, MAX_ECHO_LEN + 1);
   const length = to - from;
-  if (length < MIN_ECHO_LEN || length > MAX_ECHO_LEN) return false;
+  if (length < MIN_ECHO_LEN || length > MAX_ECHO_LEN) return null;
   let mark = to;
   if (mark < text.length && CLOSE_QUOTES.includes(text[mark])) mark++;
-  if (text[mark] !== "？" && text[mark] !== "?") return false;
+  if (text[mark] !== "？" && text[mark] !== "?") return null;
   const rest = text.slice(mark + 1);
-  if (!DENIAL_PHRASES.some((phrase) => rest.includes(phrase))) return false;
+  if (!DENIAL_PHRASES.some((phrase) => rest.includes(phrase))) return null;
   const echoed = text.slice(from, to);
   return containsExact(history.herPrevious, echoed) &&
-    !containsExact(history.his, echoed);
+      !containsExact(history.his, echoed)
+    ? echoed
+    : null;
 }
 
 /**
@@ -378,13 +392,42 @@ export function partnerDisownedOwnWords(
 export function partnerDisownedInPreviousReply(
   turns: readonly PracticeTurn[],
 ): boolean {
+  return partnerDisownedTermInPreviousReply(turns) !== null;
+}
+
+/** 同一個判斷，回傳她上一則賴掉的那個詞；沒命中、沒有她的上一則都是 null。 */
+export function partnerDisownedTermInPreviousReply(
+  turns: readonly PracticeTurn[],
+): string | null {
   let end = turns.length;
   while (end > 0 && turns[end - 1].role === "user") end--;
   let start = end;
   while (start > 0 && turns[start - 1].role === "ai") start--;
-  if (start === end) return false;
-  return partnerDisownedOwnWords(
+  if (start === end) return null;
+  return partnerDisownedTerm(
     turns.slice(start, end).map((t) => t.text).join("\n"),
     ownWordsHistory(turns.slice(0, start)),
   );
+}
+
+/**
+ * 便宜的前篩：這一則有沒有可能命中 `partnerDisownedTerm`。false 一定不會命中（情況 1
+ * 要有「你／妳」和開引號，情況 2 要有問號和否認的說法）；true 才值得拿逐字稿去比。
+ * 只查她這一則（已截到 `REPLY_SCAN_LIMIT`）與固定小表，O(這一則的長度)。
+ */
+export function mayDisownOwnWords(reply: string): boolean {
+  const text = reply.length > REPLY_SCAN_LIMIT
+    ? reply.slice(0, REPLY_SCAN_LIMIT)
+    : reply;
+  let you = false;
+  let quote = false;
+  let question = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "你" || ch === "妳") you = true;
+    else if (ch === "？" || ch === "?") question = true;
+    else if (OPEN_QUOTES.includes(ch)) quote = true;
+  }
+  if (you && quote) return true;
+  return question && DENIAL_PHRASES.some((phrase) => text.includes(phrase));
 }
