@@ -436,10 +436,23 @@ async function quiet<T>(work: () => Promise<T>): Promise<[T, string[]]> {
   }
 }
 
+/**
+ * 小失誤補得快（基準樹 64763eb19 沒有）：PRACTICE_HEAT_SCORING 生效時，有分數的聊天（新手與
+ * Game）會多讀一次待補。這個測試替身沒有那支函式（等於 migration 還沒套）：讀不到就多印一行
+ * 警告、照沒有待補的算法走原本那支。對基準比的時候，只有那些格子拿掉這一筆指定的讀取與它
+ * 的那一行警告，而且兩樣都要剛好出現 1 次；其餘每一格不過濾，而且一次都不能有。
+ */
+const REFILL_READ_RPC = "get_practice_heat_refill";
+const REFILL_READ_WARNING = "practice_heat_refill_read_failed";
+
 interface Observed {
   status: number;
   /** `聊天指令|評分器|Response|RPC|telemetry` 五面的雜湊（新增的那三樣拿掉之後）。 */
   digest: string;
+  /** 同上，但 RPC 再拿掉讀待補那一筆、telemetry 再拿掉它的那一行警告（只有聊天用）。 */
+  digestWithoutRefillRead: string;
+  refillReads: number;
+  refillReadWarnings: number;
   modelCalls: number;
   /** 給人看的：溫度／熟悉度的加減與寫進存檔的心情。 */
   summary: string;
@@ -554,15 +567,42 @@ async function observeChat(c: Cell, h: Helpers): Promise<Observed> {
     fake.state.rpcCalls.filter((r) => r.fn === "update_practice_learning_state")
       .at(-1)?.params ?? {};
   const telemetry = withoutKey(lines, "selfMixup");
+  const chatHash = await sha16(
+    JSON.stringify(chatCalls.map((call) => call.messages)),
+  );
+  const judgeHash = await sha16(JSON.stringify(judgeCalls));
+  const responseHash = await sha16(`${response.status}\n${text}`);
   return {
     status: response.status,
     digest: [
-      await sha16(JSON.stringify(chatCalls.map((call) => call.messages))),
-      await sha16(JSON.stringify(judgeCalls)),
-      await sha16(`${response.status}\n${text}`),
+      chatHash,
+      judgeHash,
+      responseHash,
       await sha16(rpc),
       await sha16(telemetry.text),
     ].join("|"),
+    digestWithoutRefillRead: [
+      chatHash,
+      judgeHash,
+      responseHash,
+      await sha16(
+        JSON.stringify(
+          fake.state.rpcCalls.filter((r) => r.fn !== REFILL_READ_RPC).map(
+            (r) => [r.fn, r.params],
+          ),
+        ),
+      ),
+      await sha16(
+        withoutKey(
+          lines.filter((line) => !line.includes(REFILL_READ_WARNING)),
+          "selfMixup",
+        ).text,
+      ),
+    ].join("|"),
+    refillReads:
+      fake.state.rpcCalls.filter((r) => r.fn === REFILL_READ_RPC).length,
+    refillReadWarnings:
+      lines.filter((line) => line.includes(REFILL_READ_WARNING)).length,
     modelCalls: fake.state.deepSeekCalls.length + fake.state.claudeCalls.length,
     summary:
       `${update.p_temperature_delta}/${update.p_familiarity_delta}/${update.p_partner_mood}`,
@@ -708,19 +748,26 @@ async function observeCoach(
     "selfMixupQuotes",
     removed > 0 ? note?.length ?? 0 : 0,
   );
+  const digest = [
+    await sha16(JSON.stringify(messages)),
+    await sha16(JSON.stringify(
+      fake.state.deepSeekCalls.map((call) => call.messages),
+    )),
+    await sha16(`${response.status}\n${text}`),
+    await sha16(
+      JSON.stringify(fake.state.rpcCalls.map((r) => [r.fn, r.params])),
+    ),
+    await sha16(telemetry.text),
+  ].join("|");
   return {
     status: response.status,
-    digest: [
-      await sha16(JSON.stringify(messages)),
-      await sha16(JSON.stringify(
-        fake.state.deepSeekCalls.map((call) => call.messages),
-      )),
-      await sha16(`${response.status}\n${text}`),
-      await sha16(
-        JSON.stringify(fake.state.rpcCalls.map((r) => [r.fn, r.params])),
-      ),
-      await sha16(telemetry.text),
-    ].join("|"),
+    digest,
+    // 提示與拆解卡沒有分數，不讀待補：不過濾，次數照實回報（下面斷言是 0）。
+    digestWithoutRefillRead: digest,
+    refillReads:
+      fake.state.rpcCalls.filter((r) => r.fn === REFILL_READ_RPC).length,
+    refillReadWarnings:
+      lines.filter((line) => line.includes(REFILL_READ_WARNING)).length,
     modelCalls: fake.state.deepSeekCalls.length + fake.state.claudeCalls.length,
     summary: "",
     // 每一發提示／拆解卡的指令都要有那一段（重打的那一發也是）。
@@ -780,6 +827,21 @@ Deno.test({
       group.cells++;
       perGroup.set(c.group, group);
       assertEquals(now.status, 200, c.name);
+      // 升溫計分開著的格子（這個矩陣全是新手與 Game 的聊天）多讀一次待補（見
+      // `REFILL_READ_RPC`）：剛好 1 次讀取、1 行警告，拿掉這兩樣再跟基準比。升溫沒開的格子
+      // 不過濾，而且一次都不能有。只拿掉指定的那一筆 RPC 與那一行警告——分數、心情寫入
+      // （`update_practice_learning_state` 的參數與 `summary`）、Response、其他 RPC 都照比。
+      assertEquals(
+        now.refillReads,
+        c.flags.heat ? 1 : 0,
+        `${c.name}：讀待補`,
+      );
+      assertEquals(
+        now.refillReadWarnings,
+        c.flags.heat ? 1 : 0,
+        `${c.name}：讀待補的警告`,
+      );
+      const nowDigest = c.flags.heat ? now.digestWithoutRefillRead : now.digest;
       // 這一格真的觸發了（不是沒觸發所以相同的空比對）：那一行有加、telemetry 有那個 key。
       // 例外只有冒犯階梯接手的那幾輪（階梯開著、他這句或前幾句是粗俗冒犯）：她只回已讀或
       // 冷回，沒有「她這一則賴了」，有的連評分器都不叫——那幾格本來就沒觸發，照樣要相同。
@@ -802,11 +864,11 @@ Deno.test({
         assert(now.factAdded, `${c.name}：評分器沒有多那一行`);
       }
       const same = String(now.status) === status &&
-        String(now.modelCalls) === modelCalls && now.digest === digest &&
+        String(now.modelCalls) === modelCalls && nowDigest === digest &&
         now.summary === summary;
       if (!same) {
         group.different++;
-        const [m, j, r, p, t] = now.digest.split("|");
+        const [m, j, r, p, t] = nowDigest.split("|");
         const [gm, gj, gr, gp, gt] = digest.split("|");
         different.push(
           `${c.name}：基準 ${summary}，現在 ${now.summary}` +
@@ -865,6 +927,8 @@ Deno.test({
         : mixup.selfMixupDebriefNote(found);
       assert(note.length > 0, c.name);
       const now = await observeCoach(c, note);
+      assertEquals(now.refillReads, 0, `${c.name}／讀待補`);
+      assertEquals(now.refillReadWarnings, 0, `${c.name}／讀待補的警告`);
       assertEquals(String(now.status), status, `${c.name}／狀態碼`);
       assertEquals(String(now.modelCalls), modelCalls, `${c.name}／模型發數`);
       if (now.status !== 200) {

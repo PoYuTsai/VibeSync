@@ -358,10 +358,23 @@ function scrubWallClock(text: string): string {
   );
 }
 
+/**
+ * 小失誤補得快（基準樹 64763eb19 沒有）：PRACTICE_HEAT_SCORING 生效時，有分數的聊天（新手與
+ * Game）會多讀一次待補。這個測試替身沒有那支函式（等於 migration 還沒套）：讀不到就多印一行
+ * 警告、照沒有待補的算法走原本那支。對基準比的時候，只有那些格子拿掉這一筆指定的讀取與它
+ * 的那一行警告，而且兩樣都要剛好出現 1 次；其餘每一格不過濾，而且一次都不能有。
+ */
+const REFILL_READ_RPC = "get_practice_heat_refill";
+const REFILL_READ_WARNING = "practice_heat_refill_read_failed";
+
 interface Observed {
   status: number;
   /** `messages|response|rpc|telemetry` 四面的雜湊。 */
   digest: string;
+  /** 同上，但 RPC 拿掉讀待補那一筆、telemetry 拿掉它的那一行警告。 */
+  digestWithoutRefillRead: string;
+  refillReads: number;
+  refillReadWarnings: number;
   /** 這一輪模型被叫了幾次。 */
   modelCalls: number;
   telemetry: string;
@@ -444,16 +457,42 @@ async function observe(c: Case, flagsOverride?: Flags): Promise<Observed> {
     fake.state.claudeCalls.map((call) => call.messages),
   ]);
   const telemetry = scrubWallClock(lines.join("\n"));
+  const messagesHash = await sha16(messages);
+  const responseHash = await sha16(
+    `${response.status}\n${await response.text()}`,
+  );
   return {
     status: response.status,
     digest: [
-      await sha16(messages),
-      await sha16(`${response.status}\n${await response.text()}`),
+      messagesHash,
+      responseHash,
       await sha16(
         JSON.stringify(fake.state.rpcCalls.map((r) => [r.fn, r.params])),
       ),
       await sha16(telemetry),
     ].join("|"),
+    digestWithoutRefillRead: [
+      messagesHash,
+      responseHash,
+      await sha16(
+        JSON.stringify(
+          fake.state.rpcCalls.filter((r) => r.fn !== REFILL_READ_RPC).map(
+            (r) => [r.fn, r.params],
+          ),
+        ),
+      ),
+      await sha16(
+        scrubWallClock(
+          lines.filter((line) => !line.includes(REFILL_READ_WARNING)).join(
+            "\n",
+          ),
+        ),
+      ),
+    ].join("|"),
+    refillReads:
+      fake.state.rpcCalls.filter((r) => r.fn === REFILL_READ_RPC).length,
+    refillReadWarnings:
+      lines.filter((line) => line.includes(REFILL_READ_WARNING)).length,
     modelCalls: fake.state.deepSeekCalls.length + fake.state.claudeCalls.length,
     telemetry,
     promptText: messages,
@@ -499,7 +538,18 @@ Deno.test({
       assert(row !== undefined, `golden 缺 ${c.name}`);
       const [status, modelCalls, digest] = row.split(";");
       const now = await observe(c);
-      const [m, r, p, t] = now.digest.split("|");
+      // 升溫計分開著、有分數的聊天：多讀一次待補（見 `REFILL_READ_RPC`）。只有這些格拿掉
+      // 那一筆與它的警告再比；其餘不過濾。
+      const scoredChat = c.flags.heat === true && c.kind === "chat" &&
+        c.mode !== "standard";
+      assertEquals(now.refillReads, scoredChat ? 1 : 0, `${c.name} / 讀待補`);
+      assertEquals(
+        now.refillReadWarnings,
+        scoredChat ? 1 : 0,
+        `${c.name} / 讀待補的警告`,
+      );
+      const [m, r, p, t] =
+        (scoredChat ? now.digestWithoutRefillRead : now.digest).split("|");
       const [gm, gr, gp, gt] = digest.split("|");
       assertEquals(String(now.status), status, `${c.name} / 狀態碼`);
       assertEquals(
