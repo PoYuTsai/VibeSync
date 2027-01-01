@@ -77,4 +77,170 @@ void main() {
       expect(restored.replies, isEmpty);
     });
   });
+
+  // ── 練習室升溫 PR 8（App 端）：「只給一句方向」的空提示 ──
+  // 伺服器在她不想談邀約、每張卡都不能用時回 replies: []＋noPasteableReason＋
+  // noPasteableKind: "guidance"。沒有這一格＝她要求停止聯絡，照原本的保護畫面。
+  group('只給一句方向（noPasteableKind）', () {
+    Map<String, dynamic> guidanceJson() => {
+          'replies': <dynamic>[],
+          'noPasteableReason': '她說過先不要見面。接著她剛才的話聊就好。',
+          'noPasteableKind': 'guidance',
+          'coaching': '先接住她剛說的，普通聊天就好。',
+          'costDeducted': 0,
+          'hintUsedCount': 2,
+          'qualitySchemaVersion': kPracticeHintQualitySchemaVersion,
+        };
+    const oneReply = <String, dynamic>{
+      'type': 'steady',
+      'label': '穩住回覆',
+      'text': '那妳今天過得怎麼樣？',
+    };
+
+    test('空 replies＋說明＋guidance → 只有方向，沒扣聊天額度也照收', () {
+      final result = PracticeHintResult.fromJson(guidanceJson())!;
+      expect(result.isGuidanceOnly, isTrue);
+      expect(result.noPasteableKind, kPracticeHintGuidanceOnly);
+      expect(result.noPasteableReason, '她說過先不要見面。接著她剛才的話聊就好。');
+      expect(result.replies, isEmpty);
+      expect(result.hasPasteableReplies, isFalse);
+      expect(result.costDeducted, 0);
+    });
+
+    test('沒有 noPasteableKind → 不是只有方向（今天的停止聯絡畫面）', () {
+      final result = PracticeHintResult.fromJson(
+        guidanceJson()..remove('noPasteableKind'),
+      )!;
+      expect(result.isGuidanceOnly, isFalse);
+      expect(result.noPasteableKind, isNull);
+      expect(result.noPasteableReason, isNotNull);
+    });
+
+    test('認不得的值、大小寫不同、別的型別 → 當作沒有，整份照樣讀得回來', () {
+      for (final bad in <dynamic>[
+        'stop',
+        'Guidance',
+        ' guidance ',
+        '',
+        true,
+        1,
+        ['guidance'],
+        {'kind': 'guidance'},
+        null,
+      ]) {
+        final result = PracticeHintResult.fromJson(
+          guidanceJson()..['noPasteableKind'] = bad,
+        );
+        expect(result, isNotNull, reason: '$bad');
+        expect(result!.isGuidanceOnly, isFalse, reason: '$bad');
+        expect(result.noPasteableKind, isNull, reason: '$bad');
+      }
+    });
+
+    test('還有可貼句卻帶 guidance → 照一般提示，不算只有方向', () {
+      final result = PracticeHintResult.fromJson(
+        guidanceJson()
+          ..remove('noPasteableReason')
+          ..['replies'] = [oneReply],
+      )!;
+      expect(result.replies, hasLength(1));
+      expect(result.isGuidanceOnly, isFalse);
+      expect(result.noPasteableKind, isNull);
+      expect(result.toJson().containsKey('noPasteableKind'), isFalse);
+    });
+
+    test('有可貼句又有說明：帶不帶 guidance 都跟今天一樣判失敗', () {
+      final withKind = guidanceJson()..['replies'] = [oneReply];
+      final withoutKind = {...withKind}..remove('noPasteableKind');
+      expect(PracticeHintResult.fromJson(withKind), isNull);
+      expect(PracticeHintResult.fromJson(withoutKind), isNull);
+    });
+
+    test('guidance 卻沒有說明：跟今天一樣判失敗（不靜默給空畫面）', () {
+      expect(
+        PracticeHintResult.fromJson(
+          guidanceJson()..remove('noPasteableReason'),
+        ),
+        isNull,
+      );
+      expect(
+        PracticeHintResult.fromJson(
+          guidanceJson()..['noPasteableReason'] = '   ',
+        ),
+        isNull,
+      );
+    });
+
+    test('直接建構時三個條件少一個都不算只有方向', () {
+      const reply = PracticeHintReply(
+        type: PracticeHintReplyType.steady,
+        label: '穩住回覆',
+        text: '那妳今天過得怎麼樣？',
+      );
+      PracticeHintResult build({
+        List<PracticeHintReply> replies = const [],
+        String? reason = '她想先聊聊。接著她剛才的話聊就好。',
+        String? kind = kPracticeHintGuidanceOnly,
+      }) =>
+          PracticeHintResult(
+            replies: replies,
+            coaching: '教練說明',
+            noPasteableReason: reason,
+            noPasteableKind: kind,
+            costDeducted: 0,
+            hintUsedCount: 1,
+          );
+      expect(build().isGuidanceOnly, isTrue);
+      expect(build(replies: const [reply]).isGuidanceOnly, isFalse);
+      expect(build(reason: null).isGuidanceOnly, isFalse);
+      expect(build(reason: '  ').isGuidanceOnly, isFalse);
+      expect(build(kind: null).isGuidanceOnly, isFalse);
+      expect(build(kind: 'other').isGuidanceOnly, isFalse);
+      // 不算只有方向的，存檔裡也不寫這一格。
+      expect(
+        build(kind: 'other').toJson().containsKey('noPasteableKind'),
+        isFalse,
+      );
+    });
+
+    test('存檔往返：只有方向存得進去、讀得回來', () {
+      final original = PracticeHintResult.fromJson(guidanceJson())!;
+      final stored = original.toJson();
+      expect(stored['noPasteableKind'], 'guidance');
+      final restored = PracticeHintResult.fromJson(stored)!;
+      expect(restored.isGuidanceOnly, isTrue);
+      expect(restored.noPasteableReason, original.noPasteableReason);
+      expect(restored.coaching, original.coaching);
+      expect(restored.costDeducted, 0);
+      expect(restored.hintUsedCount, 2);
+      expect(restored.toJson(), stored);
+    });
+
+    test('舊存檔（沒有這一格）讀回來不是只有方向，再存也不會多出這一格', () {
+      final oldNoPasteable = <String, dynamic>{
+        'replies': <dynamic>[],
+        'noPasteableReason': '她已經封鎖你了，這輪沒有可送出的訊息。',
+        'coaching': '這裡要學的是收手。',
+        'costDeducted': 1,
+        'hintUsedCount': 3,
+        'qualitySchemaVersion': kPracticeHintQualitySchemaVersion,
+      };
+      final oldNormal = <String, dynamic>{
+        'replies': [
+          {'type': 'warm_up', 'label': '升溫回覆', 'text': '哈哈那我先不吵妳。'},
+          oneReply,
+        ],
+        'coaching': '教練說明',
+        'costDeducted': 1,
+        'hintUsedCount': 1,
+        'qualitySchemaVersion': kPracticeHintQualitySchemaVersion,
+      };
+      for (final old in [oldNoPasteable, oldNormal]) {
+        final restored = PracticeHintResult.fromJson(old)!;
+        expect(restored.isGuidanceOnly, isFalse);
+        expect(restored.noPasteableKind, isNull);
+        expect(restored.toJson(), old);
+      }
+    });
+  });
 }

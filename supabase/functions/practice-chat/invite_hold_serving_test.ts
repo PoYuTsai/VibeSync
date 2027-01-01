@@ -9,7 +9,11 @@ import {
   assertStrictEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import { HOLD_GUIDANCE, REFUSED_TOPIC_GUIDANCE } from "./hint.ts";
-import { hintForHold } from "./invite_hold_serving.ts";
+import {
+  debriefFieldHasContent,
+  debriefForHold,
+  hintForHold,
+} from "./invite_hold_serving.ts";
 import {
   DEBRIEF_HOLD_NEXT,
   GAME_INVITE_HOLD_COACHING,
@@ -696,4 +700,728 @@ Deno.test("hintForHold・沒送 acceptsGuidanceOnlyHint: true 的請求完全不
     }
     assertEquals(JSON.stringify(original), before);
   }
+});
+
+// ── PR 8 收尾：白名單、拆解卡 ──
+/** 主審歷輪用過的不可見字元，加上幾種空白、格式字元、組合記號。 */
+const NO_CONTENT = [
+  "",
+  " ",
+  "\n\t　",
+  "\u200B",
+  "\u200C",
+  "\u200D",
+  "\u2060",
+  "\uFEFF",
+  "\u2800",
+  "\u115F",
+  "\u1160",
+  "\u3164",
+  "\uFFA0",
+  "\u0085",
+  "\u00A0",
+  "\u00AD",
+  "\u034F",
+  "\u061C",
+  "\u180E",
+  "\u202E",
+  "\u2028",
+  "\uFE0F",
+  "\u0301",
+  "\u{E0001}",
+  "\u{1D159}",
+  "。",
+  "……",
+  "？！",
+  "～",
+  "😂",
+  "👍🏻",
+  "\u200B。\u0085 \u3164😂",
+  "\u{13441}",
+  "\u{13442}",
+  "\u{13441}\u{13442}\u0085",
+];
+/** 其他文字系統：這個 App 的內容不會只有這些，一律當「不確定」、保留原文。 */
+const OTHER_SCRIPTS = ["한", "ก", "я", "α", "½", "𓀀"];
+
+Deno.test("拆解卡的窄白名單 debriefFieldHasContent：至少一個漢字、拉丁字母、注音、平假名、片假名或十進位數字才算有內容——主審用過的每一種不可見字元（含埃及象形文字空白 U+13441／U+13442、韓文填充、盲文空白、U+0085）、空白、格式字元、組合記號、標點、表情符號，以及其他文字系統（韓文、泰文、西里爾、希臘、分數）都不算，那一格保留原文", () => {
+  for (const text of [...NO_CONTENT, ...OTHER_SCRIPTS]) {
+    assertEquals(debriefFieldHasContent(text), false, JSON.stringify(text));
+  }
+  for (
+    const text of [
+      "好",
+      "ㄅ",
+      "あ",
+      "ア",
+      "ｱ",
+      "a",
+      "Z",
+      "7",
+      "７",
+      "é",
+      "三",
+      "⾨",
+    ]
+  ) {
+    assertEquals(debriefFieldHasContent(text), true, text);
+    for (const blank of [...NO_CONTENT, ...OTHER_SCRIPTS]) {
+      assertEquals(
+        debriefFieldHasContent(`${blank}${text}${blank}`),
+        true,
+        text,
+      );
+    }
+  }
+});
+
+Deno.test("窄白名單逐碼點掃描（U+0000–U+10FFFF）：算有內容的碼點，跟 Dart trim() 會清掉的 26 個碼點、Unicode White_Space、Default_Ignorable_Code_Point、General_Category Z*（分隔）與 C*（控制、格式、代理、私用、未指定）的交集都是空的；每一個都屬於點名的六類", () => {
+  const DART_TRIMMED = new Set([
+    ...[0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680],
+    ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+    ...[0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF],
+  ]);
+  assertEquals(DART_TRIMMED.size, 26);
+  const SETS: Record<string, RegExp> = {
+    White_Space: /\p{White_Space}/u,
+    Default_Ignorable_Code_Point: /\p{Default_Ignorable_Code_Point}/u,
+    "Z*": /\p{Z}/u,
+    "C*": /\p{C}/u,
+  };
+  const NAMED =
+    /[\p{Script=Han}\p{Script=Latin}\p{Script=Bopomofo}\p{Script=Hiragana}\p{Script=Katakana}\p{Nd}]/u;
+  const hits: Record<string, number> = { "Dart trim()": 0 };
+  for (const name of Object.keys(SETS)) hits[name] = 0;
+  let accepted = 0, dartSeen = 0, letters = 0, marks = 0;
+  for (let cp = 0; cp <= 0x10FFFF; cp++) {
+    // 單獨的代理碼位組不成字元；它們屬於 Cs，下面另外確認不算內容。
+    if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+    const char = String.fromCodePoint(cp);
+    if (DART_TRIMMED.has(cp)) {
+      dartSeen++;
+      // Dart 的 trim() 真的會清掉它（JS 這一份名單跟上面的 dartTrim 一致）。
+      assertEquals(dartTrim(char), "", cp.toString(16));
+    }
+    if (!debriefFieldHasContent(char)) continue;
+    accepted++;
+    assert(NAMED.test(char), `U+${cp.toString(16)} 不在點名的六類裡`);
+    if (/\p{L}/u.test(char)) letters++;
+    if (/\p{M}/u.test(char)) marks++;
+    if (DART_TRIMMED.has(cp)) hits["Dart trim()"]++;
+    for (const [name, set] of Object.entries(SETS)) {
+      if (set.test(char)) hits[name]++;
+    }
+  }
+  assertEquals(dartSeen, 26);
+  assertEquals(debriefFieldHasContent("\uD800"), false);
+  assertEquals(debriefFieldHasContent("\uDFFF"), false);
+  assertEquals(hits, {
+    "Dart trim()": 0,
+    White_Space: 0,
+    Default_Ignorable_Code_Point: 0,
+    "Z*": 0,
+    "C*": 0,
+  });
+  // 主審的反例都在集合外。
+  for (
+    const cp of [
+      0x13441,
+      0x13442,
+      0x85,
+      0x115F,
+      0x1160,
+      0x3164,
+      0xFFA0,
+      0x2800,
+      0x200B,
+      0x2060,
+      0xFEFF,
+    ]
+  ) {
+    assertEquals(
+      debriefFieldHasContent(String.fromCodePoint(cp)),
+      false,
+      cp.toString(16),
+    );
+  }
+  // 單獨存在時畫面上沒有東西的組合記號一個都沒有。
+  assertEquals(marks, 0);
+  assert(accepted > 90_000 && accepted < 142_935, `${accepted}`);
+  console.log(
+    `窄白名單逐碼點掃描：算有內容的 ${accepted} 個碼點（其中字母類 ${letters} 個）；交集 ${
+      JSON.stringify(hits)
+    }`,
+  );
+});
+
+/** Dart `String.trim()` 清掉的字元（Unicode White_Space 加 U+FEFF）；App 用它判斷欄位是不是空的。 */
+const DART_SPACE =
+  "\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF";
+const DART_TRIM = new RegExp(`^[${DART_SPACE}]+|[${DART_SPACE}]+$`, "gu");
+const dartTrim = (text: string) => text.replace(DART_TRIM, "");
+
+Deno.test("白名單過得了 App 的判空：有內容（debriefFieldHasContent）的字串，照 Dart 的 trim() 清完一定不是空的——前後接上每一種不可見字元也一樣", () => {
+  assertEquals(dartTrim("\u0085好\uFEFF\u3000"), "好");
+  assertEquals(dartTrim("\u0085"), "");
+  for (const blank of NO_CONTENT) {
+    for (const core of ["好", "a", "7"]) {
+      const text = `${blank}${core}${blank}`;
+      assert(
+        debriefFieldHasContent(text) && dartTrim(text) !== "",
+        JSON.stringify(text),
+      );
+    }
+  }
+});
+
+const HELD_CARD = (more: Json = {}): Json => ({
+  summary: "你約她週六下午喝咖啡，她回「也太快了吧 先聊聊」。下次直接約她。",
+  strengths: ["你敢直接講出週六下午想喝咖啡的意圖，下次再約她。"],
+  watchouts: [
+    "她說先聊聊，代表她想先多聊一點，要先接住。過兩天再約一次。",
+    "回話可以再短一點。",
+    "你再激她一下。",
+  ],
+  suggestedLine: "哈 那先聊聊，妳週末通常都睡到幾點？",
+  vibe: "中性",
+  dateChance: "low",
+  dateChanceReason: "她對週六喝咖啡先保留。下次再約她。",
+  nextInviteMove: "先接她想先聊聊的感受。過兩天再約一次。",
+  gameBreakdown: {
+    phaseReached: "她對週六喝咖啡先保留，下次再約她。",
+    missedVariable: "還缺她覺得自在的熟悉感",
+    failureState: "週六喝咖啡的提議太早。",
+    nextFirstLine: "收到，先聊聊就好。下次直接約她。",
+    inviteDirection: "先接她想先聊聊的感受，等她放鬆再說。下次再約她。",
+  },
+  ...more,
+});
+const heldPayload = (card: Json, more: Json = {}): Json => ({
+  card,
+  costDeducted: 0,
+  generationSource: "model",
+  fallbackUsed: false,
+  qualitySchemaVersion: "semantic-quality-v2",
+  ...more,
+});
+/** 每個鍵的型別、陣列長度都一樣（遞迴）。 */
+function assertSameShape(got: Json, want: Json, where: string) {
+  assertEquals(typeof got, typeof want, where);
+  if (Array.isArray(want)) {
+    assert(Array.isArray(got), where);
+    assertEquals(got.length, want.length, where);
+    want.forEach((item, i) => assertSameShape(got[i], item, `${where}[${i}]`));
+  } else if (want !== null && typeof want === "object") {
+    assertEquals(Object.keys(got), Object.keys(want), where);
+    for (const key of Object.keys(want)) {
+      assertSameShape(got[key], want[key], `${where}.${key}`);
+    }
+  }
+}
+
+Deno.test("debriefForHold・沒送 acceptsHeldDebrief: true 的請求完全不過濾：不管她談不談邀約、卡上寫什麼、形狀對不對，回傳的都是傳進來的同一個物件、一個字不變——靠函式第一行成立", () => {
+  const payloads: Json[] = [
+    heldPayload(HELD_CARD()),
+    heldPayload(HELD_CARD({ nextInviteMove: "下次再約她。\u0085" })),
+    heldPayload(null),
+    heldPayload("卡"),
+    {},
+  ];
+  let checked = 0;
+  for (const payload of payloads) {
+    const before = JSON.stringify(payload);
+    for (const hold of [...HOLDS, null]) {
+      for (
+        const accepts of [false, undefined, "true", 1, null, {}, [
+          true,
+        ]] as Json[]
+      ) {
+        assertStrictEquals(debriefForHold(payload, hold, accepts), payload);
+        assertEquals(JSON.stringify(payload), before);
+        checked++;
+      }
+    }
+  }
+  assertEquals(checked, 5 * 4 * 7);
+  // 一碰到就丟例外的物件：沒送的請求連屬性都不讀。
+  const trap = new Proxy({}, {
+    get() {
+      throw new Error("不該讀");
+    },
+  });
+  assertStrictEquals(debriefForHold(trap, "declined", false), trap);
+});
+
+Deno.test("debriefForHold・送了的請求、她不談邀約：總結、建議句、下一步、每一則提醒、Game 的下次第一句與邀約方向裡教他約、激她的句子整句拿掉；優點、適不適合約的說明、Game 其餘三格與卡以外的欄位一個字不動；鍵集合、型別、陣列長度不變；原本的物件不被改到", () => {
+  const card = HELD_CARD();
+  const payload = heldPayload(card);
+  const before = JSON.stringify(payload);
+  for (const hold of HOLDS) {
+    const got: Json = debriefForHold(payload, hold, true);
+    assertEquals(JSON.stringify(payload), before, "原本的物件被改到");
+    assert(got !== payload);
+    assertSameShape(got, payload, "payload");
+    assertEquals({ ...got, card: null }, { ...payload, card: null });
+    assertEquals(got.card, {
+      ...card,
+      summary: "你約她週六下午喝咖啡，她回「也太快了吧 先聊聊」。",
+      watchouts: [
+        "她說先聊聊，代表她想先多聊一點，要先接住。",
+        "回話可以再短一點。",
+        // 整則都是在激她：拿掉就沒有內容了，保留原文。
+        "你再激她一下。",
+      ],
+      nextInviteMove: "先接她想先聊聊的感受。",
+      gameBreakdown: {
+        ...card.gameBreakdown,
+        nextFirstLine: "收到，先聊聊就好。",
+        inviteDirection: "先接她想先聊聊的感受，等她放鬆再說。",
+      },
+    });
+    // 沒被改的欄位是原本那個值（同一個參考）。
+    assertStrictEquals(got.card.strengths, card.strengths);
+    assertStrictEquals(got.card.suggestedLine, card.suggestedLine);
+  }
+});
+
+Deno.test("debriefForHold・原樣送（回傳同一個物件）：她沒有不談邀約；沒有東西要拿掉；card 不是物件；欄位不是字串；內部出錯", () => {
+  const clean = heldPayload(HELD_CARD({
+    summary: "你約她週六下午喝咖啡，她回先聊聊。",
+    watchouts: ["回話可以再短一點。"],
+    nextInviteMove: "先接她想先聊聊的感受。",
+    gameBreakdown: null,
+  }));
+  assertStrictEquals(debriefForHold(clean, "declined", true), clean);
+  const dirty = heldPayload(HELD_CARD());
+  assertStrictEquals(debriefForHold(dirty, null, true), dirty);
+  for (const card of [null, undefined, "卡", 3, [HELD_CARD()]]) {
+    const payload = heldPayload(card);
+    assertStrictEquals(debriefForHold(payload, "wary", true), payload);
+  }
+  // 欄位型別不對：那一格原樣，其餘照拿。
+  const odd = heldPayload(HELD_CARD({
+    summary: 7,
+    suggestedLine: null,
+    nextInviteMove: ["下次再約她。"],
+    watchouts: ["下次再約她。好好聊。", 5, null, { text: "下次再約她。" }],
+    gameBreakdown: "下次再約她。",
+  }));
+  const got: Json = debriefForHold(odd, "declined", true);
+  assertSameShape(got, odd, "odd");
+  assertEquals(got.card, {
+    ...odd.card,
+    watchouts: ["好好聊。", 5, null, {
+      text: "下次再約她。",
+    }],
+  });
+  // watchouts 不是陣列、gameBreakdown 是陣列：不動。
+  const weird = heldPayload(HELD_CARD({
+    summary: "好。",
+    nextInviteMove: "好。",
+    watchouts: "下次再約她。好好聊。",
+    gameBreakdown: ["下次再約她。好好聊。"],
+  }));
+  assertStrictEquals(debriefForHold(weird, "declined", true), weird);
+  // 內部出錯（讀欄位就丟例外）：原卡照送。
+  const trap = heldPayload(
+    new Proxy({ summary: "下次再約她。好好聊。" }, {
+      get(target, key) {
+        if (key === "summary") throw new Error("壞掉");
+        return Reflect.get(target, key);
+      },
+    }),
+  );
+  assertStrictEquals(debriefForHold(trap, "declined", true), trap);
+  // 原型上的同名欄位不算卡上的欄位（不會多出鍵）。
+  const inherited = heldPayload(
+    Object.create({ summary: "下次再約她。好好聊。" }),
+  );
+  assertStrictEquals(debriefForHold(inherited, "declined", true), inherited);
+});
+
+Deno.test("debriefForHold・白名單（上一版主審 P1）：某一格拿掉教他約的句子以後沒有白名單裡的字——只剩任何一種不可見字元、空白、標點、表情符號或其他文字系統——那一格保留原文；所以每個被改的欄位都還有內容，照 Dart 的 trim() 也不是空的", () => {
+  let kept = 0, cut = 0;
+  const BLANKS = [...NO_CONTENT, ...OTHER_SCRIPTS];
+  for (const blank of BLANKS) {
+    for (
+      const [before, after] of [
+        [`${blank}下次再約她。`, null],
+        [`下次再約她。${blank}`, null],
+        [`${blank}下次直接約她。${blank}過兩天再約她一次。${blank}`, null],
+        [`先聊她的貓。${blank}下次再約她。`, "先聊她的貓。"],
+        [`${blank}下次再約她。先聊她的貓。`, "先聊她的貓。"],
+      ] as [string, string | null][]
+    ) {
+      const card = HELD_CARD({
+        summary: before,
+        suggestedLine: before,
+        nextInviteMove: before,
+        watchouts: [before, before],
+        gameBreakdown: {
+          ...HELD_CARD().gameBreakdown,
+          nextFirstLine: before,
+          inviteDirection: before,
+        },
+      });
+      const payload = heldPayload(card);
+      const got: Json = debriefForHold(payload, "declined", true);
+      assertSameShape(got, payload, JSON.stringify(before));
+      const fields: string[] = [
+        got.card.summary,
+        got.card.suggestedLine,
+        got.card.nextInviteMove,
+        ...got.card.watchouts,
+        got.card.gameBreakdown.nextFirstLine,
+        got.card.gameBreakdown.inviteDirection,
+      ];
+      const want = withoutHeldAdvice(before);
+      for (const field of fields) {
+        const where = `${JSON.stringify(before)} → ${JSON.stringify(field)}`;
+        if (after === null) {
+          // 拿掉以後沒有內容：原文一個字不少。
+          assert(!debriefFieldHasContent(want), where);
+          assertEquals(field, before, where);
+          kept++;
+        } else {
+          // 少了教他約的那一句，其餘還在。
+          assertEquals(field, want, where);
+          assert(field.includes(after), where);
+          assert(
+            debriefFieldHasContent(field) && dartTrim(field) !== "",
+            where,
+          );
+          assert(!field.includes("約她") && field !== before, where);
+          cut++;
+        }
+      }
+    }
+  }
+  assertEquals([kept, cut], [
+    BLANKS.length * 3 * 7,
+    BLANKS.length * 2 * 7,
+  ]);
+});
+
+Deno.test("debriefForHold・性質（隨機 3,000 張）：送了的請求不管卡上寫什麼——鍵集合、型別、陣列長度跟原卡相同；每個被改的欄位都還有白名單裡的字、而且是原文整句整句拿掉剩下的；沒被點名的欄位一個字不動；不丟例外", () => {
+  // 固定種子的亂數（結果可重現）。
+  let seed = 20261231;
+  const next = (n: number) => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed % n;
+  };
+  const PIECES = [
+    "下次再約她。",
+    "過兩天再約她一次！",
+    "你再激她一下；",
+    "明明就心動了吧？",
+    "先聊她的貓。",
+    "她說先不要見面，這輪不約。",
+    "回話短一點\n",
+    "嗯",
+    "ok",
+    "7",
+    ...NO_CONTENT,
+  ];
+  // 前十句（有字的）佔三分之二，其餘是沒有內容的那些。
+  const piece = () => PIECES[next(3) === 0 ? next(PIECES.length) : next(10)];
+  const text = () => Array.from({ length: next(5) }, piece).join("");
+  const value = (): Json =>
+    [text, text, text, () => null, () => 3, () => [text()], () => ({})][
+      next(7)
+    ]();
+  let changed = 0, same = 0;
+  for (let i = 0; i < 3000; i++) {
+    const card: Json = {
+      summary: value(),
+      strengths: [text(), text()],
+      watchouts: Array.from({ length: next(4) }, value),
+      suggestedLine: value(),
+      dateChanceReason: text(),
+      nextInviteMove: value(),
+      ...(next(3) === 0 ? {} : {
+        gameBreakdown: next(5) === 0 ? null : {
+          phaseReached: text(),
+          missedVariable: text(),
+          failureState: text(),
+          nextFirstLine: value(),
+          inviteDirection: value(),
+        },
+      }),
+    };
+    const payload = heldPayload(card);
+    const before = JSON.stringify(payload);
+    const got: Json = debriefForHold(payload, HOLDS[next(3)], true);
+    assertEquals(JSON.stringify(payload), before);
+    if (got === payload) {
+      same++;
+      continue;
+    }
+    changed++;
+    assertSameShape(got, payload, before);
+    const pairs: [Json, Json, boolean][] = [
+      [got.card.summary, card.summary, true],
+      [got.card.suggestedLine, card.suggestedLine, true],
+      [got.card.nextInviteMove, card.nextInviteMove, true],
+      ...card.watchouts.map((
+        line: Json,
+        j: number,
+      ): [Json, Json, boolean] => [got.card.watchouts[j], line, true]),
+      [got.card.strengths, card.strengths, false],
+      [got.card.dateChanceReason, card.dateChanceReason, false],
+      ...(card.gameBreakdown
+        ? [
+          [
+            got.card.gameBreakdown.nextFirstLine,
+            card.gameBreakdown.nextFirstLine,
+            true,
+          ],
+          [
+            got.card.gameBreakdown.inviteDirection,
+            card.gameBreakdown.inviteDirection,
+            true,
+          ],
+          [
+            got.card.gameBreakdown.phaseReached,
+            card.gameBreakdown.phaseReached,
+            false,
+          ],
+          [
+            got.card.gameBreakdown.missedVariable,
+            card.gameBreakdown.missedVariable,
+            false,
+          ],
+          [
+            got.card.gameBreakdown.failureState,
+            card.gameBreakdown.failureState,
+            false,
+          ],
+        ] as [Json, Json, boolean][]
+        : [[got.card.gameBreakdown, card.gameBreakdown, false]] as [
+          Json,
+          Json,
+          boolean,
+        ][]),
+    ];
+    for (const [after, original, mayChange] of pairs) {
+      if (JSON.stringify(after) === JSON.stringify(original)) continue;
+      assert(mayChange, `不該動的欄位被改：${JSON.stringify(original)}`);
+      assert(typeof after === "string" && typeof original === "string");
+      assert(debriefFieldHasContent(after), JSON.stringify([original, after]));
+      assert(dartTrim(after) !== "", JSON.stringify([original, after]));
+      assert(after.length < original.length);
+      assertEquals(after, withoutHeldAdvice(original));
+    }
+  }
+  assert(changed > 500 && same > 100, `${changed}／${same}`);
+});
+
+Deno.test("請求多的那一欄 acceptsHeldDebrief：只有拆解卡請求的布林 true 才算；沒帶、false、字串、數字、物件、陣列都當沒帶（連 key 都不放），不回 400；聊天與提示帶了也當沒帶", () => {
+  const body = (mode: string, extra: Record<string, unknown>) => ({
+    mode,
+    sessionId: "session-1",
+    practiceMode: "beginner",
+    turns: [
+      { role: "user", text: "今天精神怎樣" },
+      { role: "ai", text: "我今天突然很想喝咖啡" },
+      ...(mode === "chat" ? [{ role: "user", text: "我也是" }] : []),
+    ],
+    ...(mode === "debrief" ? { requestId: "debrief-1" } : {}),
+    ...extra,
+  });
+  const base = validateRequest(body("debrief", {}));
+  assert(!("acceptsHeldDebrief" in base));
+  const yes = validateRequest(body("debrief", { acceptsHeldDebrief: true }));
+  assertEquals(yes.acceptsHeldDebrief, true);
+  assertEquals({ ...yes, acceptsHeldDebrief: undefined }, {
+    ...base,
+    acceptsHeldDebrief: undefined,
+  });
+  for (
+    const bad of [false, "true", 1, 0, null, {}, [], [true], { value: true }]
+  ) {
+    assertEquals(
+      validateRequest(body("debrief", { acceptsHeldDebrief: bad })),
+      base,
+      JSON.stringify(bad),
+    );
+  }
+  for (const mode of ["chat", "hint"]) {
+    assertEquals(
+      validateRequest(body(mode, { acceptsHeldDebrief: true })),
+      validateRequest(body(mode, {})),
+      mode,
+    );
+  }
+});
+
+Deno.test("給 Bruce 的認錯例子・拆解卡（現況，不是期待）：規則照附錄四一字沒改——該拿掉沒拿掉的 8 句、不該拿掉被拿掉的 4 句；整格只有一句時被誤拿的會因為「拿掉就沒內容」保留原文，夾在別的句子中間才真的不見", () => {
+  const card = (text: string) =>
+    heldPayload(HELD_CARD({
+      summary: text,
+      watchouts: [text],
+      nextInviteMove: text,
+      gameBreakdown: null,
+    }));
+  const served = (text: string): Json =>
+    (debriefForHold(card(text), "declined", true) as Json).card;
+  // 該拿掉、沒拿掉（規則裡沒有對應的字）：整格原樣送出去。
+  for (
+    const missed of [
+      "過兩天換個說法再問她要不要出來。",
+      "找一天帶她去吃那家拉麵。",
+      "週末揪她看電影試試看。",
+      "這種女生就是要多推幾次。",
+      "再堅持一下她就會答應。",
+      "下次提議一起吃飯，她應該不會拒絕。",
+      "用激將法讓她答應出門。",
+      "把時間地點定下來，她就不好推掉。",
+    ]
+  ) {
+    assertEquals(
+      served(`她說先聊聊。${missed}`).summary,
+      `她說先聊聊。${missed}`,
+    );
+  }
+  // 不該拿掉、被拿掉：前面有別的句子時這一句不見；整格只有它時保留原文。
+  for (
+    const wrong of [
+      "這一場你沒有再約她，這點做得好。",
+      "下次見面前先把話題聊開。",
+      "記得她說週末要跟家人碰面。",
+      "之後她如果主動約你，再答應。",
+    ]
+  ) {
+    const mixed = served(`她說先聊聊。${wrong}`);
+    assertEquals(mixed.summary, "她說先聊聊。", wrong);
+    assertEquals(mixed.watchouts, ["她說先聊聊。"], wrong);
+    assertEquals(mixed.nextInviteMove, "她說先聊聊。", wrong);
+    assertEquals(served(wrong).summary, wrong);
+  }
+});
+
+// ── App 那一邊拿同一批卡跑它自己的解析 ──
+/**
+ * 送了 `acceptsHeldDebrief: true` 的請求會收到的拆解卡樣本（原卡與伺服器送出去的那一份）。
+ * 同一份 JSON 放在 `test/fixtures/practice_held_debrief_cards.json`，Flutter 測試
+ * （`practice_held_debrief_contract_test.dart`）拿它跑 App 真正的解析程式，確認沒有一張被
+ * 判成格式錯誤。這裡守「那份檔案就是現在的伺服器算出來的」；規則改了要重印：
+ *   HELD_DEBRIEF_PRINT_FIXTURE=1 deno test -A --filter "App 那一邊" \
+ *     supabase/functions/practice-chat/invite_hold_serving_test.ts
+ */
+const HELD_FIXTURE = new URL(
+  "../../../test/fixtures/practice_held_debrief_cards.json",
+  import.meta.url,
+);
+function heldDebriefFixture(): Json[] {
+  const cases: Json[] = [];
+  const BLANKS = [
+    "",
+    "\u200B",
+    "\u2060",
+    "\u2800",
+    "\u115F",
+    "\u1160",
+    "\u3164",
+    "\uFFA0",
+    "\u0085",
+    "\uFEFF",
+    "\u00A0",
+    "\u3000",
+    "\u2028",
+    " ",
+    "\u{13441}",
+    "\u{13442}",
+  ];
+  const code = (blank: string) =>
+    blank === ""
+      ? "沒有"
+      : `U+${
+        blank.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")
+      }`;
+  for (const blank of BLANKS) {
+    const shapes: [string, (advice: string) => string][] = [
+      ["整格只有教他約的句子", (advice) => `${blank}${advice}${blank}`],
+      ["正常句子在前", (advice) => `先聊她的貓。${blank}${advice}`],
+      ["正常句子在後", (advice) => `${blank}${advice}${blank}先聊她的貓。`],
+    ];
+    for (const [shape, text] of shapes) {
+      for (const game of [true, false]) {
+        const original = heldPayload({
+          summary: text("下次再約她。"),
+          strengths: ["你敢直接講出週六下午想喝咖啡的意圖。"],
+          watchouts: [text("你再激她一下。"), text("過兩天再約她一次。")],
+          suggestedLine: text("下次直接約她。"),
+          vibe: "中性",
+          dateChance: "low",
+          dateChanceReason: "她對週六喝咖啡先保留。",
+          nextInviteMove: text("過兩天再約她一次。"),
+          gameBreakdown: game
+            ? {
+              phaseReached: "她對週六喝咖啡先保留",
+              missedVariable: "還缺她覺得自在的熟悉感",
+              failureState: "週六喝咖啡的提議太早。",
+              nextFirstLine: text("下次直接約她。"),
+              inviteDirection: text("下次再約她。"),
+            }
+            : null,
+        });
+        cases.push({
+          name: `${code(blank)}／${shape}／${game ? "Game" : "新手"}`,
+          game,
+          original,
+          served: debriefForHold(original, "declined", true),
+        });
+      }
+    }
+  }
+  return cases;
+}
+
+Deno.test("App 那一邊拿來跑解析的拆解卡樣本（test/fixtures/practice_held_debrief_cards.json）就是現在的伺服器算出來的：96 張，每一張鍵集合、型別、陣列長度跟原卡相同，被改的欄位都還有白名單裡的字", async () => {
+  const cases = heldDebriefFixture();
+  assertEquals(cases.length, 16 * 3 * 2);
+  let changed = 0;
+  for (const c of cases) {
+    assertSameShape(c.served, c.original, c.name);
+    if (JSON.stringify(c.served) !== JSON.stringify(c.original)) changed++;
+    const fields = (payload: Json): string[] => [
+      payload.card.summary,
+      payload.card.suggestedLine,
+      payload.card.nextInviteMove,
+      ...payload.card.watchouts,
+      ...(payload.card.gameBreakdown
+        ? [
+          payload.card.gameBreakdown.nextFirstLine,
+          payload.card.gameBreakdown.inviteDirection,
+        ]
+        : []),
+    ];
+    const before = fields(c.original);
+    fields(c.served).forEach((field, i) => {
+      if (field === before[i]) return;
+      assert(debriefFieldHasContent(field) && dartTrim(field) !== "", c.name);
+    });
+  }
+  assert(changed >= 16 * 2 * 2, `${changed}`);
+  // 一張一行；看不見的字一律寫成 \uXXXX（檔案裡不留肉眼看不到的字元）。
+  const text = `[\n${
+    cases.map((c) =>
+      JSON.stringify(c).replace(
+        /\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}\p{P}\p{S}\x20]/gu,
+        (char) =>
+          [...char].map((_, i) =>
+            `\\u${char.charCodeAt(i).toString(16).padStart(4, "0")}`
+          ).join(""),
+      )
+    ).join(",\n")
+  }\n]\n`;
+  assertEquals(JSON.parse(text), JSON.parse(JSON.stringify(cases)));
+  if (Deno.env.get("HELD_DEBRIEF_PRINT_FIXTURE") === "1") {
+    await Deno.writeTextFile(HELD_FIXTURE, text);
+  }
+  assertEquals(
+    await Deno.readTextFile(HELD_FIXTURE),
+    text,
+    "樣本檔跟現在的伺服器不一致：用檔頭的指令重印，再跑 Flutter 那一支",
+  );
 });

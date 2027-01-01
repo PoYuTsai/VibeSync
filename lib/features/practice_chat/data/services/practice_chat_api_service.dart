@@ -628,6 +628,28 @@ typedef PracticeDrawQuotaStatus = ({
 /// 105s server owner fence so record/response and same-request replay have room.
 const Duration kPracticeDebriefRequestTimeout = Duration(seconds: 90);
 
+/// practice-chat 伺服器收的請求本文上限（`handler.ts` 的 `MAX_BODY_BYTES = 64 * 1024`，超過回
+/// 413）。伺服器量的是 JSON 文字的字元數（UTF-16 單位，`rawText.length`）。
+const int kPracticeChatMaxRequestBodyLength = 64 * 1024;
+
+/// 選填的能力宣告欄位不得把請求推過伺服器的大小上限：整份請求（含 requestId）組好以後，
+/// 帶著 [optionalField] 伺服器一定回 413、拿掉就不會，才拿掉再送——那一次請求等於舊版 App
+/// 送的，伺服器照舊版回。其他情況（沒超過、或拿掉也一樣超過）原樣送。
+///
+/// 量法跟伺服器完全相同：`jsonEncode(body).length`（UTF-16 單位，代理對算 2），就是傳輸層
+/// 送出去、伺服器 `rawText.length` 量到的那段文字。不看 UTF-8 位元組數：字元數沒超過的請求
+/// 伺服器照收，那時拿掉欄位只會讓該有的新行為不見。
+Map<String, dynamic> practiceChatBodyWithinLimit(
+  Map<String, dynamic> body,
+  String optionalField,
+) {
+  if (!body.containsKey(optionalField)) return body;
+  const limit = kPracticeChatMaxRequestBodyLength;
+  if (jsonEncode(body).length <= limit) return body;
+  final trimmed = <String, dynamic>{...body}..remove(optionalField);
+  return jsonEncode(trimmed).length <= limit ? trimmed : body;
+}
+
 class PracticeChatApiService {
   /// [backupInvoker]＝不指定區域的送法（首頁的備援讀取、正式開啟還卡在路上時的翻頁）；沒給時，有給 [invoker] 就用
   /// 同一個。
@@ -949,20 +971,24 @@ class PracticeChatApiService {
   }) async {
     final response = await _invoke(
       _functionName,
-      body: _hintBody(
-        sessionId: sessionId,
-        profile: profile,
-        turns: turns,
-        roundIndex: roundIndex,
-        visiblePracticeThreadId: visiblePracticeThreadId,
-        memorySummary: memorySummary,
-        continuationPartnerState: continuationPartnerState,
-        requestId: requestId,
-        expectedAiCount: expectedAiCount,
-        practiceMode: practiceMode,
-        quotedMomentRef: quotedMomentRef,
-        quotedMomentFresh: quotedMomentFresh,
-        prefetch: prefetch,
+      // 新欄位不得把原本送得出去的請求推過大小上限（提示與預取提示都走這裡）。
+      body: practiceChatBodyWithinLimit(
+        _hintBody(
+          sessionId: sessionId,
+          profile: profile,
+          turns: turns,
+          roundIndex: roundIndex,
+          visiblePracticeThreadId: visiblePracticeThreadId,
+          memorySummary: memorySummary,
+          continuationPartnerState: continuationPartnerState,
+          requestId: requestId,
+          expectedAiCount: expectedAiCount,
+          practiceMode: practiceMode,
+          quotedMomentRef: quotedMomentRef,
+          quotedMomentFresh: quotedMomentFresh,
+          prefetch: prefetch,
+        ),
+        'acceptsGuidanceOnlyHint',
       ),
     );
     return _guardHintStatus(response);
@@ -993,6 +1019,10 @@ class PracticeChatApiService {
       // noPasteableReason）。server 缺席一律 fail-closed 回舊契約，所以舊 build
       // 不會收到自己畫不出來的 payload（比照 catalogSize 的做法）。
       'acceptsNoPasteableHint': true,
+      // 能力宣告：這個 build 分得出兩種空提示——回應帶 `noPasteableKind: "guidance"` 是
+      // 「她還想聊，只給一句方向」，沒帶是「她要求停止聯絡」。提示與預取提示都送（伺服器
+      // 兩條路都讀）；只認布林 true，舊伺服器與開關關著的伺服器忽略這一格。
+      'acceptsGuidanceOnlyHint': true,
       if (normalizedRequestId != null && normalizedRequestId.isNotEmpty)
         'requestId': normalizedRequestId,
       if (expectedAiCount != null) 'expectedAiCount': expectedAiCount,
@@ -1050,6 +1080,11 @@ class PracticeChatApiService {
     final intentBody = <String, dynamic>{
       ...durableIntentBody,
       'acceptedQualitySchemaVersion': kPracticeDebriefQualitySchemaVersion,
+      // 能力宣告：這個 build 收得下「她不談邀約時，教他約的句子被伺服器拿掉」的拆解卡
+      // （欄位、型別、筆數都一樣，只是幾個文字欄位少了幾句）。只認布林 true，舊伺服器與
+      // 開關關著的伺服器忽略這一格。放在冪等指紋之外：升級前後同一場的重試要沿用同一個
+      // requestId，不能因為多了這一格就換 id、多算一次拆解。
+      'acceptsHeldDebrief': true,
       if (normalizedMemorySummary != null && normalizedMemorySummary.isNotEmpty)
         'memorySummary': normalizedMemorySummary,
       if (continuationPartnerState != null)
@@ -1074,10 +1109,14 @@ class PracticeChatApiService {
     final requestId = pending.requestId;
     final response = await _invoke(
       _functionName,
-      body: {
-        ...intentBody,
-        'requestId': requestId,
-      },
+      // 新欄位不得把原本送得出去的請求推過大小上限；requestId 已經算好，拿不拿掉都不影響它。
+      body: practiceChatBodyWithinLimit(
+        {
+          ...intentBody,
+          'requestId': requestId,
+        },
+        'acceptsHeldDebrief',
+      ),
     ).timeout(_debriefRequestTimeout);
     // 一般 4xx 是明確拒絕，下一次屬於新意圖；429 只代表目前限流，前一輪同 id
     // 仍可能已 claim 未完成，所以和 timeout、網路例外、5xx、malformed 200 一樣
@@ -2043,6 +2082,9 @@ class PracticeChatApiService {
     );
   }
 
+  /// 這裡與 [_parseHintReply] 的拒收條件，伺服器在扣點前照著先看一次
+  /// （`supabase/functions/practice-chat/hint_app_contract.ts`）：App 一定拒收的不扣點。
+  /// 改這裡的條件時那一支要一起改，`practice_hint_app_contract_test.dart` 會先紅。
   PracticeHintResult _parseHintResult(
     Map<String, dynamic> data, {
     String? hintRequestId,
@@ -2083,6 +2125,12 @@ class PracticeChatApiService {
       replies: replies,
       coaching: coaching.trim(),
       noPasteableReason: noPasteableReason,
+      // 只認 "guidance"，而且要沒有可貼句、有說明；其他值或缺少＝照原本的畫面。
+      noPasteableKind: practiceHintNoPasteableKind(
+        data['noPasteableKind'],
+        hasReplies: replies.isNotEmpty,
+        hasReason: noPasteableReason != null,
+      ),
       costDeducted: _asInt(data['costDeducted']) ?? 0,
       hintUsedCount: _asInt(data['hintUsedCount']) ?? 0,
       monthlyRemaining: _asInt(data['monthlyRemaining']),

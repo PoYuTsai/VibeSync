@@ -672,7 +672,23 @@ interface RunProbe {
   durationKeys: string[];
   /** Codex R1 P3：telemetry 原始行（要逐行比 key 集合，不只比 digest）。 */
   lines?: string[];
+  /**
+   * 小失誤補得快：計分開著時，有分數的 chat 會多讀一次待補（`get_practice_heat_refill`）。
+   * 這裡另外算一份「拿掉那一次讀取」的 RPC 雜湊，讓開著的案例能照樣跟基準比其餘每一筆；
+   * `rpc` 那一面不過濾，關著時多打一次照樣會被 golden 抓到。
+   */
+  rpcWithoutRefillRead?: string;
+  refillReads?: number;
+  /**
+   * 那一次讀不到時多印的一行警告（`practice_heat_refill_read_failed`）：拿掉那一行之後的
+   * telemetry 雜湊，與那一行出現的次數。`telemetry` 那一面同樣不過濾。
+   */
+  telemetryWithoutRefillReadWarning?: string;
+  refillReadWarnings?: number;
 }
+
+const REFILL_READ_RPC = "get_practice_heat_refill";
+const REFILL_READ_WARNING = "practice_heat_refill_read_failed";
 
 const DURATION_KEY_RE = /"(\w*(?:Duration|Latency|Elapsed|Wait))Ms":/g;
 
@@ -763,6 +779,24 @@ async function observableDigest(
   raw.set(bodyBytes, head.length);
   const text = lines.join("\n");
   if (probe) {
+    probe.refillReads = fake.state.rpcCalls.filter((call) =>
+      call.fn === REFILL_READ_RPC
+    ).length;
+    probe.rpcWithoutRefillRead = await digest(
+      JSON.stringify(
+        fake.state.rpcCalls.filter((call) => call.fn !== REFILL_READ_RPC).map(
+          (call) => ({ fn: call.fn, params: call.params }),
+        ),
+      ),
+    );
+    probe.refillReadWarnings = lines.filter((line) =>
+      line.includes(REFILL_READ_WARNING)
+    ).length;
+    probe.telemetryWithoutRefillReadWarning = await digest(
+      scrubWallClock(
+        lines.filter((line) => !line.includes(REFILL_READ_WARNING)).join("\n"),
+      ),
+    );
     probe.lines = lines.slice();
     probe.durationKeys = [
       ...new Set([...text.matchAll(DURATION_KEY_RE)].map((m) => m[1])),
@@ -2662,12 +2696,14 @@ Deno.test({
 
 Deno.test({
   name:
-    "PRACTICE_SELF_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時只有 chat 案例會變、Response 不變",
+    "PRACTICE_SELF_CONSISTENCY 未設／off／亂填時四面等價（含 agency on）；agency 未設或 shadow 時 true 也不得生效；兩支都開時 chat 會變、提示與拆解卡只有送給模型的字會變、Response 與寫入不變",
   ignore: PRINT_GOLDEN,
   fn: async () => {
-    // 分面寫法同上兩支。這支改的是 agency on 分支的 planner（強制問他的條件與
-    // 題目）和 thread 狀態裡「這場問過他了」那一格，所以兩支都開時 chat 的
-    // messages／rpc／telemetry 可以變，hint／debrief 必須逐位元組不變。
+    // 分面寫法同上兩支。第 1 刀改的是 agency on 分支的 planner（強制問他的條件與
+    // 題目）和 thread 狀態裡「這場問過他了」那一格；第 2 刀再加平常指令的三小處、有證據
+    // 才加的那一行、送出前檢查，以及她工作的地方（聊天、提示、拆解卡、評分器都讀同一句）。
+    // 所以兩支都開時 chat 的 messages／rpc／telemetry 可以變，hint／debrief 只有送給
+    // 模型的字可以變；關著的每一種寫法四面逐位元組不變。
     const withFlag = (
       c: EquivalenceCase,
       agencyEnv: string | undefined,
@@ -2718,28 +2754,39 @@ Deno.test({
       const probe: RunProbe = { durationKeys: [] };
       const on = await withFlag(c, "true", "true", undefined, probe);
       assertEquals(on.response, agencyOn.response, `${c.name} / Response`);
+      const succeeded = (probe.lines ?? []).some((line) =>
+        line.includes("practice_chat_succeeded")
+      );
       const keyLogged = (probe.lines ?? []).some((line) =>
         line.includes("practice_chat_succeeded") &&
         line.includes('"selfConsistency":true')
+      );
+      // 第 2 刀之後，開著時每一輪成功的 chat 指令都不一樣（總則多一句、她工作的地方），
+      // 所以每一輪成功的 chat 都記這個 key；沒走到成功的、和提示／拆解卡那幾行不記。
+      assertEquals(
+        keyLogged,
+        succeeded && c.name.startsWith("chat／"),
+        `${c.name} / telemetry 的 key`,
       );
       if (digestLine(on) !== digestLine(agencyOn)) {
         changed.push(c.name);
         if (on.messages !== agencyOn.messages) promptChanged.push(c.name);
         if (on.rpc !== agencyOn.rpc) rpcChanged.push(c.name);
-        assert(keyLogged, `${c.name} 生效但 telemetry 沒有 selfConsistency`);
-      } else {
-        assert(!keyLogged, `${c.name} 沒生效卻記了 selfConsistency`);
       }
     }
     assert(changed.length > 0, "兩支旗標都開時至少要有一個 chat 案例不同");
-    // 這份案例表沒有一案會走到「強制問他」，所以開著時這裡只會多 telemetry 的 key
-    // （主審第 1 輪 P2）。這一條守的是「關著不變」與「只有 chat、Response 不變」；
-    // 開著時指令與寫入真的會變，由 self_consistency_test.ts 的 handler 測試守。
-    // 哪天案例表多了會強制問他的案例，下面兩個斷言會提醒把那一面也收進來守。
-    assertEquals(promptChanged, []);
+    // 第 2 刀（她工作的地方進聊天、提示、拆解卡、評分器）之後，開著時會變的是：chat 的
+    // 指令與 telemetry、提示與拆解卡送給模型的字（提示與拆解卡的 log 各有一格指令長度，跟著多那一句）。寫入（RPC）一格都不變——這份案例表
+    // 沒有一案會走到「強制問他」（主審第 1 輪 P2），那一面由 self_consistency_test.ts 守。
     assertEquals(rpcChanged, []);
     for (const name of changed) {
-      assert(name.startsWith("chat／"), `只有 chat 會變：${name}`);
+      assert(/^(chat|hint|debrief)／/u.test(name), `不該變的案例變了：${name}`);
+    }
+    for (const kind of ["chat／", "hint／", "debrief／"]) {
+      assert(
+        promptChanged.some((name) => name.startsWith(kind)),
+        `${kind} 至少要有一案送給模型的字真的變了`,
+      );
     }
     // "test"：只有 TEST_EMAILS 帳號生效。
     const sample = equivalenceCases().find((c) => changed.includes(c.name))!;
@@ -2845,10 +2892,17 @@ Deno.test({
           }
           continue;
         }
-        // 不是 Game：送給模型的字、Response、RPC 一個位元都不能動。
+        // 不是 Game：送給模型的字、Response、RPC 一個位元都不能動。唯一的例外是有分數的
+        // chat 多讀一次待補（這個假資料庫沒有那支函式，等於 migration 還沒套：讀不到就照
+        // 沒有待補的算法走），其餘每一筆 RPC 的順序與參數都跟基準相同。
         assertEquals(on.messages, base.messages, `${label} / messages`);
         assertEquals(on.response, base.response, `${label} / response`);
-        assertEquals(on.rpc, base.rpc, `${label} / rpc`);
+        assertEquals(
+          probe.refillReads,
+          assistedChat ? 1 : 0,
+          `${label} / 讀待補`,
+        );
+        assertEquals(probe.rpcWithoutRefillRead, base.rpc, `${label} / rpc`);
         if (!assistedChat) {
           assertEquals(on.telemetry, base.telemetry, `${label} / telemetry`);
         }
@@ -4912,7 +4966,14 @@ Deno.test({
 // agency=true＋只開計分。
 const PRINT_HEAT_SERVE_GOLDEN = Deno.env.get("HEAT_SERVE_PRINT_GOLDEN") === "1";
 
-function heatServeCases(): EquivalenceCase[] {
+/**
+ * `held`：PR 8 收尾（拆解卡請求的 `acceptsHeldDebrief`）那一組。省略時就是原本的 99 案、
+ * 名字與內容一個字不變；有給時，拆解卡每一案各多帶那幾種值（名字後面加上標籤），提示只留
+ * 新版請求並多帶 `acceptsHeldDebrief: true`（提示不認這個欄位）。
+ */
+function heatServeCases(
+  held?: [string, Record<string, unknown>][],
+): EquivalenceCase[] {
   const session = heatSessionKey("session-1");
   const declined = {
     source: "practice_chat",
@@ -5078,7 +5139,14 @@ function heatServeCases(): EquivalenceCase[] {
       ],
     ];
     for (const [path, body, replies, more] of paths) {
-      for (const [app, fields] of APPS) {
+      for (
+        const [app, fields] of held
+          ? [[`${APPS[0][0]}＋acceptsHeldDebrief`, {
+            ...APPS[0][1],
+            acceptsHeldDebrief: true,
+          }] as [string, Record<string, unknown>]]
+          : APPS
+      ) {
         cases.push({
           name: `PR8重做／hint／${mode}／${path}／${app}`,
           options: fake(mode, mode, replies, more),
@@ -5094,7 +5162,7 @@ function heatServeCases(): EquivalenceCase[] {
       }
     }
   }
-  for (const [app, fields] of [APPS[0], APPS[1]]) {
+  for (const [app, fields] of held ? [] : [APPS[0], APPS[1]]) {
     cases.push({
       name: `PR8重做／hint／standard／一般模式沒有提示／${app}`,
       options: fake("standard", "standard", [hintDraft("standard")]),
@@ -5147,58 +5215,63 @@ function heatServeCases(): EquivalenceCase[] {
     model: "claude-sonnet",
     generatedAt: "2026-07-05T00:00:00.000Z",
   });
-  for (const requested of MODES) {
-    for (const ledgerMode of MODES) {
-      const game = ledgerMode === "game";
-      const body = (requestId?: string) =>
-        debriefBody({
-          practiceMode: requested,
-          profileId: girl(requested),
-          visiblePracticeThreadId: "thread-visible-1",
-          turns: COACH_ASKED,
-          ...(requestId ? { requestId } : {}),
+  for (const [label, heldFields] of held ?? [["", {}]]) {
+    for (const requested of MODES) {
+      for (const ledgerMode of MODES) {
+        const game = ledgerMode === "game";
+        const body = (requestId?: string) =>
+          debriefBody({
+            ...heldFields,
+            practiceMode: requested,
+            profileId: girl(requested),
+            visiblePracticeThreadId: "thread-visible-1",
+            turns: COACH_ASKED,
+            ...(requestId ? { requestId } : {}),
+          });
+        const where = `請求${requested}／帳本${ledgerMode}${
+          label ? `／${label}` : ""
+        }`;
+        cases.push({
+          name: `PR8重做／debrief／${where}／現寫`,
+          options: fake(
+            ledgerMode,
+            requested,
+            [1, 2, 3, 4].map(() => cardDraft(game)),
+          ),
+          body: body("debrief-1"),
         });
-      const where = `請求${requested}／帳本${ledgerMode}`;
-      cases.push({
-        name: `PR8重做／debrief／${where}／現寫`,
-        options: fake(
-          ledgerMode,
-          requested,
-          [1, 2, 3, 4].map(() => cardDraft(game)),
-        ),
-        body: body("debrief-1"),
-      });
-      cases.push({
-        name: `PR8重做／debrief／${where}／進來就重播`,
-        options: fake(ledgerMode, requested, [], {}, {
-          debrief_count: 1,
-          debrief_request_ledger: {
-            "debrief-1": {
-              result: storedCard(game),
-              started_at: null,
-              generation_token: null,
-              counted: true,
-            },
-          },
-        }),
-        body: body("debrief-1"),
-      });
-      cases.push({
-        name: `PR8重做／debrief／${where}／搶寫入權時重播`,
-        options: fake(ledgerMode, requested, [], {
-          rpc: {
-            claim_practice_debrief: [{
-              data: {
-                current_debrief_count: 1,
-                replay: true,
-                in_flight: false,
-                stored_result: storedCard(game),
+        cases.push({
+          name: `PR8重做／debrief／${where}／進來就重播`,
+          options: fake(ledgerMode, requested, [], {}, {
+            debrief_count: 1,
+            debrief_request_ledger: {
+              "debrief-1": {
+                result: storedCard(game),
+                started_at: null,
+                generation_token: null,
+                counted: true,
               },
-            }],
-          },
-        }),
-        body: body("debrief-2"),
-      });
+            },
+          }),
+          body: body("debrief-1"),
+        });
+        cases.push({
+          name: `PR8重做／debrief／${where}／搶寫入權時重播`,
+          options: fake(ledgerMode, requested, [], {
+            rpc: {
+              claim_practice_debrief: [{
+                data: {
+                  current_debrief_count: 1,
+                  replay: true,
+                  in_flight: false,
+                  stored_result: storedCard(game),
+                },
+              }],
+            },
+          }),
+          body: body("debrief-2"),
+        });
+      }
     }
   }
   return cases;
@@ -5737,6 +5810,103 @@ Deno.test({
   },
 });
 
+/**
+ * 回應開關沒生效的每一種設法，四面逐位元組等於基準的 golden（每案 17 次比對）。回傳比了
+ * 幾次、開著時會變的有幾案。
+ */
+async function compareHeatServeFlagOff(
+  cases: EquivalenceCase[],
+  golden: ReadonlyMap<string, readonly string[]>,
+): Promise<{ compared: number; changedWhenOn: number }> {
+  const withFlags = (
+    c: EquivalenceCase,
+    agencyEnv: string | undefined,
+    flags: { response?: string; scoring?: string; reminder?: boolean },
+  ) =>
+    observableDigest(
+      flags.reminder
+        ? {
+          ...c,
+          options: {
+            ...c.options,
+            env: { ...c.options.env, [PROBE_REMINDER_ENV]: "true" },
+          },
+        }
+        : c,
+      agencyEnv,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      flags.scoring,
+      flags.response,
+    );
+  let compared = 0, changedWhenOn = 0;
+  for (const c of cases) {
+    const [agencyOff, agencyOn, scoringOn] = golden.get(
+      c.name,
+    )!;
+    for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
+      assertEquals(
+        digestLine(await withFlags(c, undefined, { response })),
+        agencyOff,
+        `${c.name} / agency 未設 ＋ 回應=${response}`,
+      );
+      assertEquals(
+        digestLine(await withFlags(c, "true", { response })),
+        agencyOn,
+        `${c.name} / agency=true ＋ 回應=${response}`,
+      );
+      compared += 2;
+    }
+    // agency 沒開、只觀察：回應設成 true 也不生效。
+    assertEquals(
+      digestLine(await withFlags(c, undefined, { response: "true" })),
+      agencyOff,
+      `${c.name} / agency 未設 ＋ 回應開`,
+    );
+    assertEquals(
+      await withFlags(c, "shadow", { response: "true" }),
+      await withFlags(c, "shadow", {}),
+      `${c.name} / agency=shadow ＋ 回應開`,
+    );
+    // 只開計分、只開提醒、兩支都開（回應沒生效）：各自等於基準。
+    assertEquals(
+      digestLine(await withFlags(c, "true", { scoring: "true" })),
+      scoringOn,
+      `${c.name} / 只開計分`,
+    );
+    assertEquals(
+      digestLine(await withFlags(c, "true", { reminder: true })),
+      agencyOn,
+      `${c.name} / 只開提醒`,
+    );
+    assertEquals(
+      digestLine(
+        await withFlags(c, "true", {
+          scoring: "true",
+          reminder: true,
+          response: "off",
+        }),
+      ),
+      scoringOn,
+      `${c.name} / 計分＋提醒＋回應關`,
+    );
+    compared += 5;
+    if (
+      digestLine(await withFlags(c, "true", { response: "true" })) !==
+        agencyOn
+    ) {
+      changedWhenOn++;
+    }
+  }
+  return { compared, changedWhenOn };
+}
+
 Deno.test({
   name:
     "PR 8 重做：提示七條路 × 五種請求（新版、舊版、只收得下空提示、兩種壞值）× 新手與 Game、一般模式的 403、拆解卡九種模式組合 × 三條路——存檔帶著她拒絕過、寫出來與存著的都在約；PRACTICE_HEAT_RESPONSE 沒生效的每一種設法（未設／off／亂填／test／agency 沒開或只觀察／只開計分／只開提醒）四面逐位元組等於基準 ed22b79d1 的 golden",
@@ -5744,33 +5914,6 @@ Deno.test({
     PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
     PRINT_HEAT_COACH_GOLDEN || PRINT_HEAT_SERVE_GOLDEN,
   fn: async () => {
-    const withFlags = (
-      c: EquivalenceCase,
-      agencyEnv: string | undefined,
-      flags: { response?: string; scoring?: string; reminder?: boolean },
-    ) =>
-      observableDigest(
-        flags.reminder
-          ? {
-            ...c,
-            options: {
-              ...c.options,
-              env: { ...c.options.env, [PROBE_REMINDER_ENV]: "true" },
-            },
-          }
-          : c,
-        agencyEnv,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        flags.scoring,
-        flags.response,
-      );
     const cases = heatServeCases();
     assertEquals(
       cases.map((c) => c.name).sort(),
@@ -5779,65 +5922,10 @@ Deno.test({
     );
     // 提示 2 × 7 × 5、一般模式 2、拆解卡 9 × 3。
     assertEquals(cases.length, 70 + 2 + 27);
-    let compared = 0, changedWhenOn = 0;
-    for (const c of cases) {
-      const [agencyOff, agencyOn, scoringOn] = HEAT_SERVE_BASELINE_GOLDEN.get(
-        c.name,
-      )!;
-      for (const response of [undefined, "off", "亂填", "test", "TRUE", ""]) {
-        assertEquals(
-          digestLine(await withFlags(c, undefined, { response })),
-          agencyOff,
-          `${c.name} / agency 未設 ＋ 回應=${response}`,
-        );
-        assertEquals(
-          digestLine(await withFlags(c, "true", { response })),
-          agencyOn,
-          `${c.name} / agency=true ＋ 回應=${response}`,
-        );
-        compared += 2;
-      }
-      // agency 沒開、只觀察：回應設成 true 也不生效。
-      assertEquals(
-        digestLine(await withFlags(c, undefined, { response: "true" })),
-        agencyOff,
-        `${c.name} / agency 未設 ＋ 回應開`,
-      );
-      assertEquals(
-        await withFlags(c, "shadow", { response: "true" }),
-        await withFlags(c, "shadow", {}),
-        `${c.name} / agency=shadow ＋ 回應開`,
-      );
-      // 只開計分、只開提醒、兩支都開（回應沒生效）：各自等於基準。
-      assertEquals(
-        digestLine(await withFlags(c, "true", { scoring: "true" })),
-        scoringOn,
-        `${c.name} / 只開計分`,
-      );
-      assertEquals(
-        digestLine(await withFlags(c, "true", { reminder: true })),
-        agencyOn,
-        `${c.name} / 只開提醒`,
-      );
-      assertEquals(
-        digestLine(
-          await withFlags(c, "true", {
-            scoring: "true",
-            reminder: true,
-            response: "off",
-          }),
-        ),
-        scoringOn,
-        `${c.name} / 計分＋提醒＋回應關`,
-      );
-      compared += 5;
-      if (
-        digestLine(await withFlags(c, "true", { response: "true" })) !==
-          agencyOn
-      ) {
-        changedWhenOn++;
-      }
-    }
+    const { compared, changedWhenOn } = await compareHeatServeFlagOff(
+      cases,
+      HEAT_SERVE_BASELINE_GOLDEN,
+    );
     assertEquals(compared, cases.length * 17);
     // 不是空的：這些案例開著時真的會變（一般模式的提示與帳本是一般模式的拆解卡除外）。
     // 開著會變的：提示現寫與預先寫 30（指令）、存著的四條路 × 新版請求 8（一句方向）、帳本是
@@ -5847,6 +5935,1230 @@ Deno.test({
     assertEquals(changedWhenOn, 30 + 8 + 6);
     console.log(
       `PR 8 重做等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn} 案`,
+    );
+  },
+});
+
+// ── PR 8 收尾：拆解卡請求多的那一欄 acceptsHeldDebrief ──
+// 基準是這一刀之前的 `00b7e92af`（那棵樹不認這個欄位）。在那棵樹上用
+// `HEAT_HELD_PRINT_GOLDEN=1 deno test -A --filter "PR 8 收尾等價 harness" <本檔>` 印出下面那張表
+// （本檔拷過去，`handler_test_fake.ts` 用那棵樹自己的）。每案三格同上。
+const PRINT_HEAT_HELD_GOLDEN = Deno.env.get("HEAT_HELD_PRINT_GOLDEN") === "1";
+/** 拆解卡請求送的四種值：布林 true（唯一算數的）、字串、數字、false。 */
+const HEAT_HELD_APPS: [string, Record<string, unknown>][] = [
+  ["送了", { acceptsHeldDebrief: true }],
+  ["壞值字串", { acceptsHeldDebrief: "true" }],
+  ["壞值 1", { acceptsHeldDebrief: 1 }],
+  ["false", { acceptsHeldDebrief: false }],
+];
+const heatHeldCases = () => heatServeCases(HEAT_HELD_APPS);
+
+/** [agency 未設, agency=true, agency=true＋只開計分] 的 `messages|response|rpc|telemetry`。 */
+const HEAT_HELD_BASELINE_GOLDEN: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    [
+      "PR8重做／hint／beginner／現寫（沒有請求編號）／新版＋acceptsHeldDebrief",
+      [
+        "c3de4b33a206f7ab|ac42dd9288ee28b0|af3645bfecbe6a8f|c8a648c34c04545b",
+        "c3de4b33a206f7ab|ac42dd9288ee28b0|af3645bfecbe6a8f|31f8d15a867acd2e",
+        "c3de4b33a206f7ab|ac42dd9288ee28b0|af3645bfecbe6a8f|31f8d15a867acd2e",
+      ],
+    ],
+    ["PR8重做／hint／beginner／現寫（有請求編號）／新版＋acceptsHeldDebrief", [
+      "c3de4b33a206f7ab|f710d0f0ae4e92c0|d36c4fb0e9fdbd23|ca14b126f2d8b752",
+      "c3de4b33a206f7ab|f710d0f0ae4e92c0|d36c4fb0e9fdbd23|5421b384e5410cce",
+      "c3de4b33a206f7ab|f710d0f0ae4e92c0|d36c4fb0e9fdbd23|5421b384e5410cce",
+    ]],
+    ["PR8重做／hint／beginner／預先寫的那一發／新版＋acceptsHeldDebrief", [
+      "c3de4b33a206f7ab|464c81fdd6e63728|2861234ffaf8631c|b7221b2d4344c9b1",
+      "c3de4b33a206f7ab|464c81fdd6e63728|2861234ffaf8631c|5f8654ccf22d2c69",
+      "c3de4b33a206f7ab|464c81fdd6e63728|2861234ffaf8631c|5f8654ccf22d2c69",
+    ]],
+    ["PR8重做／hint／beginner／領走預先準備的／新版＋acceptsHeldDebrief", [
+      "643d5437104296e2|1fcccdd85f5969a7|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|1fcccdd85f5969a7|91f5e3b508841d22|8f67c6567b7599e3",
+      "643d5437104296e2|1fcccdd85f5969a7|91f5e3b508841d22|8f67c6567b7599e3",
+    ]],
+    [
+      "PR8重做／hint／beginner／搶寫入權時才發現有預先準備的／新版＋acceptsHeldDebrief",
+      [
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|0153b2d108331c80",
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|0153b2d108331c80",
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|0153b2d108331c80",
+      ],
+    ],
+    ["PR8重做／hint／beginner／已付過再拿／新版＋acceptsHeldDebrief", [
+      "643d5437104296e2|a877678ad08c7542|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|a877678ad08c7542|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|a877678ad08c7542|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    [
+      "PR8重做／hint／beginner／搶寫入權時才發現已付過／新版＋acceptsHeldDebrief",
+      [
+        "643d5437104296e2|a877678ad08c7542|cd9756c2391e6972|0153b2d108331c80",
+        "643d5437104296e2|a877678ad08c7542|cd9756c2391e6972|0153b2d108331c80",
+        "643d5437104296e2|a877678ad08c7542|cd9756c2391e6972|0153b2d108331c80",
+      ],
+    ],
+    ["PR8重做／hint／game／現寫（沒有請求編號）／新版＋acceptsHeldDebrief", [
+      "51409d2e53e292e8|6408f69815cefb58|af3645bfecbe6a8f|647ee8a4390b5efb",
+      "51409d2e53e292e8|6408f69815cefb58|af3645bfecbe6a8f|2a932f5d57fda0fe",
+      "51409d2e53e292e8|6408f69815cefb58|af3645bfecbe6a8f|2a932f5d57fda0fe",
+    ]],
+    ["PR8重做／hint／game／現寫（有請求編號）／新版＋acceptsHeldDebrief", [
+      "51409d2e53e292e8|405f7b73a43a6615|7e7a75da3a6c28b5|ff278bcc8a07a6d9",
+      "51409d2e53e292e8|405f7b73a43a6615|7e7a75da3a6c28b5|5870c05425ba0ac6",
+      "51409d2e53e292e8|405f7b73a43a6615|7e7a75da3a6c28b5|5870c05425ba0ac6",
+    ]],
+    ["PR8重做／hint／game／預先寫的那一發／新版＋acceptsHeldDebrief", [
+      "51409d2e53e292e8|464c81fdd6e63728|c45edb18ba0f29de|0e6be87b696fd4a4",
+      "51409d2e53e292e8|464c81fdd6e63728|c45edb18ba0f29de|5f9f272fa9cebf48",
+      "51409d2e53e292e8|464c81fdd6e63728|c45edb18ba0f29de|5f9f272fa9cebf48",
+    ]],
+    ["PR8重做／hint／game／領走預先準備的／新版＋acceptsHeldDebrief", [
+      "643d5437104296e2|495f37235c4fc74a|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|495f37235c4fc74a|91f5e3b508841d22|4d21b8b5b74ac220",
+      "643d5437104296e2|495f37235c4fc74a|91f5e3b508841d22|4d21b8b5b74ac220",
+    ]],
+    [
+      "PR8重做／hint／game／搶寫入權時才發現有預先準備的／新版＋acceptsHeldDebrief",
+      [
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|fae439e136e54ff8",
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|fae439e136e54ff8",
+        "643d5437104296e2|914f5dd609c9a95b|4267e35f58c3891b|fae439e136e54ff8",
+      ],
+    ],
+    ["PR8重做／hint／game／已付過再拿／新版＋acceptsHeldDebrief", [
+      "643d5437104296e2|b5fa0ca7ffb2d50b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|b5fa0ca7ffb2d50b|ca158647bff92ea8|e3b0c44298fc1c14",
+      "643d5437104296e2|b5fa0ca7ffb2d50b|ca158647bff92ea8|e3b0c44298fc1c14",
+    ]],
+    ["PR8重做／hint／game／搶寫入權時才發現已付過／新版＋acceptsHeldDebrief", [
+      "643d5437104296e2|b5fa0ca7ffb2d50b|cd9756c2391e6972|fae439e136e54ff8",
+      "643d5437104296e2|b5fa0ca7ffb2d50b|cd9756c2391e6972|fae439e136e54ff8",
+      "643d5437104296e2|b5fa0ca7ffb2d50b|cd9756c2391e6972|fae439e136e54ff8",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／送了／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／送了／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／送了／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／送了／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／送了／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／送了／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／送了／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／送了／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／送了／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／送了／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／送了／現寫", [
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|d022fbf635bce6c6",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／送了／現寫", [
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|2046c6dfd6abb0d9",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／送了／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／送了／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／送了／現寫", [
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|436832c5eb2307b4",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／送了／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／送了／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值字串／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值字串／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值字串／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值字串／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值字串／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值字串／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值字串／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值字串／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值字串／現寫", [
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|d022fbf635bce6c6",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值字串／現寫", [
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|2046c6dfd6abb0d9",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值字串／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值字串／現寫", [
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|436832c5eb2307b4",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值字串／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值字串／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值 1／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值 1／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值 1／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值 1／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值 1／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值 1／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值 1／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值 1／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值 1／現寫", [
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|d022fbf635bce6c6",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值 1／現寫", [
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|2046c6dfd6abb0d9",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值 1／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值 1／現寫", [
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|436832c5eb2307b4",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值 1／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／壞值 1／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／false／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本standard／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／false／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本beginner／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／false／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／false／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求standard／帳本game／false／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／false／現寫", [
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|687443462bfc173c",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+      "ef90d9072702fa0f|8ad62831f70be3e3|59cc3dca191ad7d4|6a2c39742c4132f1",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本standard／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／false／現寫", [
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|2f8d0654ebce1e1f",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+      "e65d528a9d3ee89c|8ad62831f70be3e3|e3ffb7e21b92f9a2|e324dbe44d7df812",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本beginner／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／false／現寫", [
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|5d11a49a199bf8e2",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+      "8714481a5aa97086|b7bc7c1c65f0b89c|2dd912bcaa850203|73fb2f92afe93147",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／false／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求beginner／帳本game／false／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／false／現寫", [
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|d022fbf635bce6c6",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+      "be8c0cb9fed2a007|8ad62831f70be3e3|59cc3dca191ad7d4|c896c6f0c10afd32",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本standard／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|3bc9c9959783ee94|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／false／現寫", [
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|2046c6dfd6abb0d9",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+      "acae3827b4253d08|8ad62831f70be3e3|e3ffb7e21b92f9a2|41f4f6f017eb5cf1",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／false／進來就重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|cc0bdc7b79bb138f|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本beginner／false／搶寫入權時重播", [
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|cc0bdc7b79bb138f|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／false／現寫", [
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|436832c5eb2307b4",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+      "d1864311c1443037|b7bc7c1c65f0b89c|2dd912bcaa850203|c70966b32a23c88a",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／false／進來就重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+      "643d5437104296e2|4aecf3e9edb72ae6|ca158647bff92ea8|6e8dd1c040ee7935",
+    ]],
+    ["PR8重做／debrief／請求game／帳本game／false／搶寫入權時重播", [
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+      "643d5437104296e2|4aecf3e9edb72ae6|cfb81f9048fe1979|c103f546dcee3506",
+    ]],
+  ]);
+
+Deno.test({
+  name:
+    "PR 8 收尾等價 harness：在基準 commit 上印出 golden（只在 HEAT_HELD_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_HEAT_HELD_GOLDEN,
+  fn: async () => {
+    const scoring = (c: EquivalenceCase) =>
+      observableDigest(
+        c,
+        "true",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "true",
+      );
+    const rows: string[] = [];
+    for (const c of heatHeldCases()) {
+      rows.push(
+        `    [${JSON.stringify(c.name)}, [\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, undefined)))
+        },\n      ${
+          JSON.stringify(digestLine(await observableDigest(c, "true")))
+        },\n      ${JSON.stringify(digestLine(await scoring(c)))},\n    ]],`,
+      );
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "PR 8 收尾：拆解卡請求帶 acceptsHeldDebrief（布林 true、字串、數字、false）× 九種模式組合 × 三條路，以及提示七條路的新版請求多帶這一欄——存檔帶著她拒絕過、寫出來與存著的都在教他約；PRACTICE_HEAT_RESPONSE 沒生效的每一種設法（未設／off／亂填／test／agency 沒開或只觀察／只開計分／只開提醒）四面逐位元組等於基準 00b7e92af 的 golden",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
+    PRINT_HEAT_COACH_GOLDEN || PRINT_HEAT_SERVE_GOLDEN ||
+    PRINT_HEAT_HELD_GOLDEN,
+  fn: async () => {
+    const cases = heatHeldCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...HEAT_HELD_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    // 拆解卡 4 種值 × 9 × 3、提示 2 × 7。
+    assertEquals(cases.length, 108 + 14);
+    const { compared, changedWhenOn } = await compareHeatServeFlagOff(
+      cases,
+      HEAT_HELD_BASELINE_GOLDEN,
+    );
+    assertEquals(compared, cases.length * 17);
+    // 不是空的，開著時會變的：
+    // - 拆解卡現寫、帳本是新手或 Game：6 種模式組合 × 4 種值 = 24（指令不同，跟送不送無關）；
+    // - 拆解卡兩條重播、帳本是新手或 Game、送了布林 true：6 × 2 = 12（教他約的句子拿掉）；
+    // - 提示新版請求 14（現寫與預先寫是指令、存著的四條路是一句方向）。
+    // 送壞值的重播 36 案、帳本是一般模式的 36 案一個位元都不差。
+    assertEquals(changedWhenOn, 24 + 12 + 14);
+    console.log(
+      `PR 8 收尾等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn} 案`,
+    );
+  },
+});
+
+// ── 她要認得自己說過的話 第 2 刀：認得自己的話、工作的地方、送出前檢查 ───────────
+// 第 2 刀新接的東西只在 `PRACTICE_SELF_CONSISTENCY` 生效時才動。上面那張案例表的對話
+// （東東／阿布達比）走不到新東西會看的那幾種話，所以這裡另外補一組**走得到**的：他原樣
+// 引用她講過的詞、她上一則把自己的詞賴給他、她這一則正要賴（開著時會重寫的那一種），
+// 再加同一段對話的提示與拆解卡（她工作的地方會進去的兩處）。
+//
+// golden 是在基準 commit 8db5fe5d9（第 2 刀接線前）上印的：把這個檔複製到基準那棵樹上，
+// `SELF_OWN_WORDS_PRINT_GOLDEN=1 deno test -A <本檔> --filter 第2刀` 印出下面那張表（那棵
+// 樹沒有第 2 刀的程式）。所以比的是「跟基準逐位元組相同」，不是關著跟沒設自己比自己。
+// 每案八格：對話判斷（未設、true）× 照片修正（未設、true）× 三支升溫開關（都未設、都 true）。
+const PRINT_SELF_OWN_WORDS_GOLDEN =
+  Deno.env.get("SELF_OWN_WORDS_PRINT_GOLDEN") === "1";
+
+const OWN_WORDS_BEFORE = [
+  { role: "user", text: "嗨嗨" },
+  { role: "ai", text: "嗨" },
+  { role: "user", text: "最近生意好嗎" },
+  { role: "ai", text: "還行，就是稿子一直改\n你自己做什麼的" },
+  { role: "user", text: "包工頭 系統櫃" },
+  { role: "ai", text: "系統櫃老闆喔\n那你那天怎麼會出現在我們公司？" },
+];
+const OWN_WORDS_DISOWN_REPLY =
+  "我們公司？我有說過我在公司上班嗎\n你是不是記錯人了";
+
+function selfOwnWordsCases(): EquivalenceCase[] {
+  const scenarios = [
+    {
+      name: "他原樣引用她的詞",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "妳剛說我們公司欸，妳不是接案的嗎" },
+      ],
+      reply: CHAT_REPLIES["一般"],
+    },
+    {
+      name: "她上一則把自己的詞賴給他",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "跟你訊息設計理念啊" },
+        { role: "ai", text: OWN_WORDS_DISOWN_REPLY },
+        { role: "user", text: "妳自己講的啊" },
+      ],
+      reply: CHAT_REPLIES["一般"],
+    },
+    {
+      // 開著時這一句會被擋下來重寫；關著照送、只打一發。
+      name: "她這一則正要賴",
+      turns: [
+        ...OWN_WORDS_BEFORE,
+        { role: "user", text: "跟你訊息設計理念啊" },
+      ],
+      reply: OWN_WORDS_DISOWN_REPLY,
+    },
+  ];
+  const cases: EquivalenceCase[] = [];
+  for (const mode of MODES) {
+    for (const styleOn of [true, false]) {
+      const base = chatCaseFor(mode, styleOn, "有style狀態", "合法", "一般");
+      for (const scenario of scenarios) {
+        cases.push({
+          name: `第2刀／chat／${mode}／style${
+            styleOn ? "開" : "關"
+          }／${scenario.name}`,
+          options: {
+            ...base.options,
+            deepSeekReplies: [scenario.reply, CLASSIFIER_VALID],
+          },
+          body: {
+            ...(base.body as Record<string, unknown>),
+            turns: scenario.turns,
+          },
+        });
+      }
+    }
+    for (const kind of ["hint", "debrief"] as const) {
+      const base = sideCaseFor(mode, true, kind);
+      cases.push({
+        ...base,
+        name: `第2刀／${kind}／${mode}`,
+        body: {
+          ...(base.body as Record<string, unknown>),
+          turns: OWN_WORDS_BEFORE,
+        },
+      });
+    }
+  }
+  return cases;
+}
+
+/** 八格的順序：對話判斷 × 照片修正 × 升溫三支。 */
+const SELF_OWN_WORDS_GRID = [undefined, "true"].flatMap((agency) =>
+  [undefined, "true"].flatMap((photo) =>
+    [false, true].map((heat) => ({ agency, photo, heat }))
+  )
+);
+
+function selfOwnWordsDigest(
+  c: EquivalenceCase,
+  cell: {
+    agency: string | undefined;
+    photo: string | undefined;
+    heat: boolean;
+  },
+  self?: string,
+  user?: { id: string; email?: string | null },
+  probe?: RunProbe,
+): Promise<ObservableDigest> {
+  return observableDigest(
+    {
+      ...c,
+      options: {
+        ...c.options,
+        env: {
+          ...c.options.env,
+          ...(cell.photo === undefined
+            ? {}
+            : { [PHOTO_MEMORY_FIX_ENV]: cell.photo }),
+          ...(cell.heat
+            ? {
+              [HEAT_SCORING_ENV]: "true",
+              [HEAT_RESPONSE_ENV]: "true",
+              [PROBE_REMINDER_ENV]: "true",
+            }
+            : {}),
+          ...(self === undefined ? {} : { [SELF_CONSISTENCY_ENV]: self }),
+        },
+      },
+    },
+    cell.agency,
+    user,
+    probe,
+  );
+}
+
+/**
+ * 跟基準 8db5fe5d9 的 golden 比的那一行。基準樹沒有「小失誤補得快」：升溫計分開著時，有
+ * 分數的 chat（新手與 Game）會多讀一次待補（`get_practice_heat_refill`）；這個假資料庫沒有
+ * 那支函式（等於 migration 還沒套），讀不到就多印一行警告、照沒有待補的算法走原本那支。
+ * 只有那幾格拿掉那一筆指定的讀取與它的那一行警告再比，而且兩樣都要剛好出現 1 次；其餘
+ * 每一格（升溫沒開、一般模式、提示、拆解卡）不過濾，而且一次都不能讀。
+ */
+async function selfOwnWordsLineAgainstBaseline(
+  c: EquivalenceCase,
+  cell: {
+    agency: string | undefined;
+    photo: string | undefined;
+    heat: boolean;
+  },
+  self: string | undefined,
+  label: string,
+): Promise<string> {
+  const probe: RunProbe = { durationKeys: [] };
+  const seen = await selfOwnWordsDigest(c, cell, self, undefined, probe);
+  const scoredChat = cell.heat &&
+    (c.name.startsWith("第2刀／chat／beginner") ||
+      c.name.startsWith("第2刀／chat／game"));
+  assertEquals(probe.refillReads, scoredChat ? 1 : 0, `${label} / 讀待補`);
+  assertEquals(
+    probe.refillReadWarnings,
+    scoredChat ? 1 : 0,
+    `${label} / 讀待補的警告`,
+  );
+  if (!scoredChat) return digestLine(seen);
+  return digestLine({
+    ...seen,
+    rpc: probe.rpcWithoutRefillRead!,
+    telemetry: probe.telemetryWithoutRefillReadWarning!,
+  });
+}
+
+const SELF_OWN_WORDS_BASELINE_GOLDEN = new Map<string, readonly string[]>([
+  ["第2刀／chat／standard／style開／他原樣引用她的詞", [
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "a366bc90e31913ae|444e4e27dafce2e0|942147acce9b12da|480d468c22f20a46",
+    "79f312c0df2bb0f9|444e4e27dafce2e0|942147acce9b12da|552d442db0dbcf0f",
+    "79f312c0df2bb0f9|444e4e27dafce2e0|942147acce9b12da|552d442db0dbcf0f",
+    "635b3cb91bd30e0d|444e4e27dafce2e0|942147acce9b12da|f805892fde391697",
+    "635b3cb91bd30e0d|444e4e27dafce2e0|942147acce9b12da|f805892fde391697",
+  ]],
+  ["第2刀／chat／standard／style開／她上一則把自己的詞賴給他", [
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "e139c6cad33e81fb|444e4e27dafce2e0|942147acce9b12da|5b42bdc113f9d18d",
+    "9f9dcef79c8427d0|444e4e27dafce2e0|942147acce9b12da|115e775ba57234e8",
+    "9f9dcef79c8427d0|444e4e27dafce2e0|942147acce9b12da|115e775ba57234e8",
+    "eae38b515300e642|444e4e27dafce2e0|942147acce9b12da|6c243f5cacd3518d",
+    "eae38b515300e642|444e4e27dafce2e0|942147acce9b12da|6c243f5cacd3518d",
+  ]],
+  ["第2刀／chat／standard／style開／她這一則正要賴", [
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "10c5adfe7e0917b9|a97986f95ff77b04|942147acce9b12da|5b42bdc113f9d18d",
+    "22df3d24e76589c5|a97986f95ff77b04|942147acce9b12da|c793e7545fd47cef",
+    "22df3d24e76589c5|a97986f95ff77b04|942147acce9b12da|c793e7545fd47cef",
+    "5cf25686b077a3be|a97986f95ff77b04|942147acce9b12da|3ec21416e19f6c5d",
+    "5cf25686b077a3be|a97986f95ff77b04|942147acce9b12da|3ec21416e19f6c5d",
+  ]],
+  ["第2刀／chat／standard／style關／他原樣引用她的詞", [
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "c7fb495d4256b15a|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "9c3cb697d40a86a5|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    "9c3cb697d40a86a5|444e4e27dafce2e0|942147acce9b12da|51e2ee440cc77d1e",
+    "90af26dc5fac80eb|444e4e27dafce2e0|942147acce9b12da|401c45fd5a8b6cec",
+    "90af26dc5fac80eb|444e4e27dafce2e0|942147acce9b12da|401c45fd5a8b6cec",
+  ]],
+  ["第2刀／chat／standard／style關／她上一則把自己的詞賴給他", [
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "3f7a3ff580af9f77|444e4e27dafce2e0|942147acce9b12da|cabaffd2013ea6fd",
+    "fed0b2c5d7b5ebcf|444e4e27dafce2e0|942147acce9b12da|ea086a06485d73c9",
+    "fed0b2c5d7b5ebcf|444e4e27dafce2e0|942147acce9b12da|ea086a06485d73c9",
+    "ffa4aaa92f6d4be4|444e4e27dafce2e0|942147acce9b12da|79f7da61e1aea49e",
+    "ffa4aaa92f6d4be4|444e4e27dafce2e0|942147acce9b12da|79f7da61e1aea49e",
+  ]],
+  ["第2刀／chat／standard／style關／她這一則正要賴", [
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "a917610a184071a4|a97986f95ff77b04|942147acce9b12da|cabaffd2013ea6fd",
+    "21aff831fa9838e6|a97986f95ff77b04|942147acce9b12da|7a649156b8e7d0ff",
+    "21aff831fa9838e6|a97986f95ff77b04|942147acce9b12da|7a649156b8e7d0ff",
+    "9e53609ff8e8bd9f|a97986f95ff77b04|942147acce9b12da|2b41c153679d681d",
+    "9e53609ff8e8bd9f|a97986f95ff77b04|942147acce9b12da|2b41c153679d681d",
+  ]],
+  ["第2刀／hint／standard", [
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+    "643d5437104296e2|c9ee7a8a99515434|ca158647bff92ea8|e3b0c44298fc1c14",
+  ]],
+  ["第2刀／debrief／standard", [
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|d36d2939e52c933d",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+    "c8c2a7f4d18079d9|4d813cf67931a647|e4208f69770442ed|7a1180e2dc62cb3a",
+  ]],
+  ["第2刀／chat／beginner／style開／他原樣引用她的詞", [
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|ae51bc73eec4bc98",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|2be9f68478a659f5",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|ae51bc73eec4bc98",
+    "b3d4b14663effdc8|40607d6481b9863d|8cfaed58de20d77e|2be9f68478a659f5",
+    "ee31ddb79263f49c|228f9827de1ba68f|4cb36551969f9ed5|ed8bea042dde77ec",
+    "9dff186d8394a4b7|228f9827de1ba68f|72d8453ea0486088|d130c427dee2062f",
+    "6fd11266ff413064|228f9827de1ba68f|4cb36551969f9ed5|9b3acd20e69f4f41",
+    "35a13692a0d94e66|228f9827de1ba68f|72d8453ea0486088|b5ca72bbd99953d4",
+  ]],
+  ["第2刀／chat／beginner／style開／她上一則把自己的詞賴給他", [
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|457d6878ad072f74",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|d324572e6fefb1e4",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|457d6878ad072f74",
+    "a444af5f618e1a1e|40607d6481b9863d|377707428ee52024|d324572e6fefb1e4",
+    "1c84e9b9253e0163|228f9827de1ba68f|bc4638d1a54c390e|3cba636a530cd2c4",
+    "2c2f251279b5616d|228f9827de1ba68f|983027bc6fee42ca|ae4bfb7970c1d274",
+    "e2bb6ffb10c53ced|228f9827de1ba68f|bc4638d1a54c390e|f243ed7919b8bf2c",
+    "1622df7f915efccb|228f9827de1ba68f|983027bc6fee42ca|6d6d96ce1a3d5cdf",
+  ]],
+  ["第2刀／chat／beginner／style開／她這一則正要賴", [
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|457d6878ad072f74",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|d324572e6fefb1e4",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|457d6878ad072f74",
+    "52a588ed080c348b|4fd393e2fe973907|377707428ee52024|d324572e6fefb1e4",
+    "2f284ac0dd761eda|bbf1fea985cb9b09|19d9d4c9255ef5b8|a3a0a44d4d3c1726",
+    "c3573bb3fcb0454e|bbf1fea985cb9b09|38b3387a469af8cb|ea053a1271f01941",
+    "f9498ec0f9eaaffa|bbf1fea985cb9b09|19d9d4c9255ef5b8|8e4f7c5cf0057909",
+    "dbe44628a5b32052|bbf1fea985cb9b09|38b3387a469af8cb|7f02f01e0e6ba2dd",
+  ]],
+  ["第2刀／chat／beginner／style關／他原樣引用她的詞", [
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "f31a593941108e03|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "a700ad575a34db89|228f9827de1ba68f|70a1e9d0782414cd|980796a83105ff91",
+    "6939cab43cfaa1cc|228f9827de1ba68f|437326e9bc86ba8b|a5de3e26712c0c70",
+    "88267da3e31f9005|228f9827de1ba68f|70a1e9d0782414cd|446f94cce3482b78",
+    "7a3adc71ce135487|228f9827de1ba68f|437326e9bc86ba8b|fcb553efddda25f3",
+  ]],
+  ["第2刀／chat／beginner／style關／她上一則把自己的詞賴給他", [
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "4846f263f5e06250|40607d6481b9863d|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "108b269dcc780809|228f9827de1ba68f|ea2a1c652c99cb6b|2cd3a00950e30832",
+    "a8f26d6751a951df|228f9827de1ba68f|cc6478ac14b6c4b4|6f76706bda81f420",
+    "330a079d4f1c99da|228f9827de1ba68f|ea2a1c652c99cb6b|3308f4d175088527",
+    "cec9332290f741e6|228f9827de1ba68f|cc6478ac14b6c4b4|0024cf57f86ec8ad",
+  ]],
+  ["第2刀／chat／beginner／style關／她這一則正要賴", [
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|f5cdab745be1d085",
+    "95b0f5a9b7ff4851|4fd393e2fe973907|dcbcb65fd81efe3e|faff119cfdbd10d3",
+    "d6c3086bef0c5c02|bbf1fea985cb9b09|2cd0406d4524f3ac|6dcfdf740a78dae1",
+    "932ff150d960289e|bbf1fea985cb9b09|4fec6564fbb8d8a0|05c34b25a72237bc",
+    "17acbd88a2d973a5|bbf1fea985cb9b09|2cd0406d4524f3ac|2994424a35e6b60f",
+    "2fc0820838521baa|bbf1fea985cb9b09|4fec6564fbb8d8a0|914101f9098375a1",
+  ]],
+  ["第2刀／hint／beginner", [
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|3e13319be9488c42",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|4fa4eecbe19cf5c1",
+    "8c0fc96f26ffded0|c5d714c2c42067b5|af3645bfecbe6a8f|5e59038f96811f31",
+    "921112fd0ade663d|c5d714c2c42067b5|af3645bfecbe6a8f|4fa4eecbe19cf5c1",
+    "8c0fc96f26ffded0|c5d714c2c42067b5|af3645bfecbe6a8f|5e59038f96811f31",
+  ]],
+  ["第2刀／debrief／beginner", [
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|0166f696d732880b",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|28988febe7d63a5b",
+    "4c286d7315582b67|4d813cf67931a647|d4c5e22bdcc3d87f|f075b157661c9a5f",
+    "c934ffd7aa1eac7b|4d813cf67931a647|d4c5e22bdcc3d87f|28988febe7d63a5b",
+    "4c286d7315582b67|4d813cf67931a647|d4c5e22bdcc3d87f|f075b157661c9a5f",
+  ]],
+  ["第2刀／chat／game／style開／他原樣引用她的詞", [
+    "1cd2edc37121d317|71c3ea675347f481|31950f7497c7521b|9c2dfefe705c0d7f",
+    "1cd2edc37121d317|9b5ea015c7d897a9|359a31030e1bea90|be670345712e19de",
+    "1cd2edc37121d317|71c3ea675347f481|31950f7497c7521b|9c2dfefe705c0d7f",
+    "1cd2edc37121d317|9b5ea015c7d897a9|359a31030e1bea90|be670345712e19de",
+    "caafbfbcef88ccc5|228f9827de1ba68f|6c945bc2d5a19269|1e0d3bdd3bdf5191",
+    "62e4d10cf83983cb|228f9827de1ba68f|7de3bb245156c6e6|d34d229582c0d552",
+    "8bab24de459a0310|228f9827de1ba68f|6c945bc2d5a19269|e562ef9f1e15868e",
+    "ab17cbc416d4e08d|228f9827de1ba68f|7de3bb245156c6e6|b07b22f4b510773d",
+  ]],
+  ["第2刀／chat／game／style開／她上一則把自己的詞賴給他", [
+    "fc87947b0b051658|71c3ea675347f481|fe084fb1fd9ff859|92920290660c59ec",
+    "d91fb03ce7da4dd3|9b5ea015c7d897a9|0c780c8419539fab|cd2a09f60aebfa5e",
+    "fc87947b0b051658|71c3ea675347f481|fe084fb1fd9ff859|92920290660c59ec",
+    "d91fb03ce7da4dd3|9b5ea015c7d897a9|0c780c8419539fab|cd2a09f60aebfa5e",
+    "0738048199d7ac15|228f9827de1ba68f|83cfa6f0f991a735|5f8ec73926112147",
+    "cc6637ef1e77f2b2|228f9827de1ba68f|349a161de4167c3a|b113d76c80aed404",
+    "4e02d3bb27f2b316|228f9827de1ba68f|83cfa6f0f991a735|0f43a4ba7b894dbb",
+    "b031e3468b470054|228f9827de1ba68f|349a161de4167c3a|c2945772cc5fe1e1",
+  ]],
+  ["第2刀／chat／game／style開／她這一則正要賴", [
+    "e4cd8211fe07699a|70e91b7593f67a83|fe084fb1fd9ff859|92920290660c59ec",
+    "329dc343ec4386c9|6c575d091b77e78c|0c780c8419539fab|cd2a09f60aebfa5e",
+    "e4cd8211fe07699a|70e91b7593f67a83|fe084fb1fd9ff859|92920290660c59ec",
+    "329dc343ec4386c9|6c575d091b77e78c|0c780c8419539fab|cd2a09f60aebfa5e",
+    "5b65f18e9104742e|bbf1fea985cb9b09|39694056517d5337|40d289a1e86b6837",
+    "7be69d3a6a0f227b|bbf1fea985cb9b09|3350b7decdca36f6|51f2a5ff94fc1995",
+    "3496faa4e70c3653|bbf1fea985cb9b09|39694056517d5337|6aa57a61e5309f32",
+    "b8cfd4d14f2e3e50|bbf1fea985cb9b09|3350b7decdca36f6|baa3f01f73b7fcb8",
+  ]],
+  ["第2刀／chat／game／style關／他原樣引用她的詞", [
+    "63b069d027bf9dd7|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "63b069d027bf9dd7|9b5ea015c7d897a9|301c6ed507baa10b|8a85d56348d9f2e9",
+    "63b069d027bf9dd7|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "63b069d027bf9dd7|9b5ea015c7d897a9|301c6ed507baa10b|8a85d56348d9f2e9",
+    "253695a124495ff2|228f9827de1ba68f|d2f35a0bbb427499|9b51051483b2df3a",
+    "a259ca7a49e654b8|228f9827de1ba68f|0998e35d7481c6d5|6a65ec27201fa590",
+    "09c37db9639c60db|228f9827de1ba68f|d2f35a0bbb427499|b8ebd1fae6769e6c",
+    "4c5100d63ca0cb29|228f9827de1ba68f|0998e35d7481c6d5|549417c11d4ff1b5",
+  ]],
+  ["第2刀／chat／game／style關／她上一則把自己的詞賴給他", [
+    "9a68b3b62e528ce0|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "a2aaa505d57e927e|9b5ea015c7d897a9|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "9a68b3b62e528ce0|71c3ea675347f481|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "a2aaa505d57e927e|9b5ea015c7d897a9|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "98fc6b770eae01d0|228f9827de1ba68f|a159238abde3cbfc|8899208e979046fe",
+    "40f6a4e3d112c929|228f9827de1ba68f|9306962e236699a2|4b6f5f8fab95095b",
+    "78efc87a571cf77c|228f9827de1ba68f|a159238abde3cbfc|a78f1e37fd3caf6e",
+    "c94d7e389ff28210|228f9827de1ba68f|9306962e236699a2|737c0b69cf001832",
+  ]],
+  ["第2刀／chat／game／style關／她這一則正要賴", [
+    "dfd4bb4d5854ee90|70e91b7593f67a83|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "aef24d6a20eb91e1|6c575d091b77e78c|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "dfd4bb4d5854ee90|70e91b7593f67a83|cd0bf2fc3d7f5805|fe41e8992e85d8e6",
+    "aef24d6a20eb91e1|6c575d091b77e78c|607f24ad7c452ee8|8a85d56348d9f2e9",
+    "1488f7465ec56e2b|bbf1fea985cb9b09|472f6984ddc5fa2e|31c483dfe4a1ca22",
+    "76cc89c5b94d364c|bbf1fea985cb9b09|3d8bf1773207044d|802d1178e73ecb58",
+    "65b6123b81cebf7a|bbf1fea985cb9b09|472f6984ddc5fa2e|09ec3ed4b5e0f8b1",
+    "5554a3607fb8bb22|bbf1fea985cb9b09|3d8bf1773207044d|43a5159625f155b4",
+  ]],
+  ["第2刀／hint／game", [
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|66c3ef2ffc1c89ff",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|8d0e001caf4ce88b",
+    "b0f43f34c1916b65|2d0dca197be9e89b|af3645bfecbe6a8f|4252e22ec46bf8d9",
+    "83672b5a20cb2a26|2d0dca197be9e89b|af3645bfecbe6a8f|8d0e001caf4ce88b",
+    "b0f43f34c1916b65|2d0dca197be9e89b|af3645bfecbe6a8f|4252e22ec46bf8d9",
+  ]],
+  ["第2刀／debrief／game", [
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|d2743af03b97c722",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|7904446913939568",
+    "245d4df8d9223d31|2f97a095d1d75e7a|b7fe848d8efa0772|9f322b9abab84010",
+    "3bbf6ae748a116ba|2f97a095d1d75e7a|b7fe848d8efa0772|7904446913939568",
+    "245d4df8d9223d31|2f97a095d1d75e7a|b7fe848d8efa0772|9f322b9abab84010",
+  ]],
+]);
+
+Deno.test({
+  name:
+    "第2刀 等價 harness：在基準 commit 上印出 golden（只在 SELF_OWN_WORDS_PRINT_GOLDEN=1 時跑）",
+  ignore: !PRINT_SELF_OWN_WORDS_GOLDEN,
+  fn: async () => {
+    const rows: string[] = [];
+    for (const c of selfOwnWordsCases()) {
+      const cells: string[] = [];
+      for (const cell of SELF_OWN_WORDS_GRID) {
+        cells.push(
+          `    ${
+            JSON.stringify(digestLine(await selfOwnWordsDigest(c, cell)))
+          },`,
+        );
+      }
+      rows.push(`  [${JSON.stringify(c.name)}, [\n${cells.join("\n")}\n  ]],`);
+    }
+    console.log(`\n${rows.join("\n")}\n`);
+  },
+});
+
+Deno.test({
+  name:
+    "第2刀：他引用她的詞、她上一則賴掉、她這一則正要賴，加上同一段對話的提示與拆解卡——PRACTICE_SELF_CONSISTENCY 沒生效的每一種設法（未設／off／亂填／大寫／空字串／test 一般帳號／對話判斷沒開）× 照片修正 × 三支升溫開關，四面逐位元組等於基準 8db5fe5d9 的 golden",
+  ignore: PRINT_GOLDEN || PRINT_HEAT_INVITE_GOLDEN ||
+    PRINT_HEAT_PROBE_GOLDEN || PRINT_HEAT_OFFENCE_GOLDEN ||
+    PRINT_HEAT_COACH_GOLDEN || PRINT_HEAT_SERVE_GOLDEN ||
+    PRINT_HEAT_HELD_GOLDEN || PRINT_SELF_OWN_WORDS_GOLDEN,
+  fn: async () => {
+    const cases = selfOwnWordsCases();
+    assertEquals(
+      cases.map((c) => c.name).sort(),
+      [...SELF_OWN_WORDS_BASELINE_GOLDEN.keys()].sort(),
+      "golden 的案例集合與案例表不一致（要在基準 commit 上重印）",
+    );
+    // 三種模式 ×（說話習慣開／關 × 三種對話 ＋ 提示 ＋ 拆解卡）。
+    assertEquals(cases.length, 3 * (2 * 3 + 2));
+    let compared = 0;
+    const changedWhenOn: string[] = [];
+    for (const c of cases) {
+      const golden = SELF_OWN_WORDS_BASELINE_GOLDEN.get(c.name)!;
+      assertEquals(golden.length, SELF_OWN_WORDS_GRID.length);
+      for (const [index, cell] of SELF_OWN_WORDS_GRID.entries()) {
+        const label = `${c.name} / ${JSON.stringify(cell)}`;
+        // 沒生效的每一種寫法：等於基準。
+        for (const self of [undefined, "off", "亂填", "TRUE", "", "test"]) {
+          const selfLabel = `${label} / self=${JSON.stringify(self)}`;
+          assertEquals(
+            await selfOwnWordsLineAgainstBaseline(c, cell, self, selfLabel),
+            golden[index],
+            selfLabel,
+          );
+          compared++;
+        }
+        if (cell.agency === undefined) {
+          // 對話判斷沒開：這支設成 true、測試帳號設成 test 都不生效。
+          assertEquals(
+            await selfOwnWordsLineAgainstBaseline(
+              c,
+              cell,
+              "true",
+              `${label} / self=true`,
+            ),
+            golden[index],
+            `${label} / self=true`,
+          );
+          assertEquals(
+            await selfOwnWordsDigest(c, cell, "test", TEST_ACCOUNT),
+            await selfOwnWordsDigest(c, cell, undefined, TEST_ACCOUNT),
+            `${label} / 測試帳號 self=test`,
+          );
+          // 只觀察（shadow）：設成 true 也跟沒設一樣。
+          assertEquals(
+            await selfOwnWordsDigest(c, { ...cell, agency: "shadow" }, "true"),
+            await selfOwnWordsDigest(c, { ...cell, agency: "shadow" }),
+            `${label} / shadow ＋ self=true`,
+          );
+          compared += 3;
+        }
+      }
+      // 不是空的：對話判斷開著、這支也開著時，這些案例送給模型的字真的不一樣。
+      const cell = { agency: "true", photo: undefined, heat: false };
+      const on = await selfOwnWordsDigest(c, cell, "true");
+      const index = SELF_OWN_WORDS_GRID.findIndex((g) =>
+        g.agency === "true" && g.photo === undefined && !g.heat
+      );
+      if (digestLine(on) !== golden[index]) changedWhenOn.push(c.name);
+    }
+    assertEquals(compared, cases.length * (8 * 6 + 4 * 3));
+    // 開著時每一案都會變（聊天的指令、提示與拆解卡裡她工作的地方）；只有一般模式的提示
+    // 不變——那一案八格的 golden 全部相同，哪一支開關都動不到它。
+    assertEquals(
+      changedWhenOn.sort(),
+      cases.map((c) => c.name).filter((name) =>
+        name !== "第2刀／hint／standard"
+      )
+        .sort(),
+    );
+    console.log(
+      `第2刀等價比對：${cases.length} 案、${compared} 次四面比對；開著會變的 ${changedWhenOn.length} 案`,
     );
   },
 });

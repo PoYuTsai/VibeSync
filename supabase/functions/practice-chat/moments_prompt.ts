@@ -15,7 +15,11 @@
 
 import { PROMPT_LEAK_DEFENSE_DIRECTIVE } from "../_shared/prompt_leak_guard.ts";
 import type { ChatMessage } from "./prompt.ts";
-import type { PersonaId, PracticeGirlProfile } from "./practice_persona.ts";
+import {
+  type PersonaId,
+  type PracticeGirlProfile,
+  workplaceFor,
+} from "./practice_persona.ts";
 import type { ReplyStyleProfile } from "./reply_style.ts";
 import { fnv1a, type MomentContentKind } from "./moments_schedule.ts";
 import {
@@ -315,6 +319,11 @@ export function buildMomentMessages(opts: {
   generatedImage?: boolean;
   /** reply-style-v1（PR-5）：她的打字習慣；省略或 null＝prompt 逐字不變。 */
   replyStyle?: ReplyStyleProfile | null;
+  /**
+   * PRACTICE_SELF_CONSISTENCY：職業素材後面接一句她在哪裡工作（`workplaceFor`，跟聊天
+   * 同一句），貼文才不會寫出跟聊天對不上的工作地點。省略＝prompt 逐字不變。
+   */
+  workplace?: boolean;
 }): ChatMessage[] {
   const {
     girl,
@@ -335,7 +344,9 @@ export function buildMomentMessages(opts: {
 
   const system =
     `你是${girl.displayName}，${girl.age} 歲，在${girl.city}的${girl.professionLabel}。
-${girl.professionPrompt}
+${girl.professionPrompt}${
+      opts.workplace === true ? `你${workplaceFor(girl)}。` : ""
+    }
 
 現在你要寫一則自己的社群動態貼文。這是你發在社群上給不特定多數人看的動態，不是傳訊息給某一個人。
 

@@ -9,6 +9,8 @@ import {
   buildChatMessages,
   buildChatPromptBundle,
   buildDebriefMessages,
+  CHAT_PROMPT_MAX_CHARS,
+  CHAT_PROMPT_RETRY_RESERVE_CHARS,
   CHAT_SYSTEM_PROMPT,
   chatSystemPromptFor,
   DEBRIEF_SYSTEM_PROMPT,
@@ -50,6 +52,7 @@ import {
 import { gameTacticDirectiveFor } from "./game_fsm.ts";
 import { herCircleFootprintPrompt } from "./circle_footprint_memory.ts";
 import { MAX_AI_REPLIES } from "./quota_decision.ts";
+import { ownWordsPlanLine } from "./turn_response_plan.ts";
 import {
   herRecentMomentsPrompt,
   MOMENT_MEMORY_BODY_CHARS,
@@ -858,6 +861,20 @@ Deno.test("Game Debrief prompt stays compact enough for its 12-second budget", (
   assert(gameLength <= beginnerLength + 2400);
 });
 
+/** 有證據才加的那一行最長會多幾個字：最長的那一句，連前面的換行與項目符號一起算。 */
+const OWN_WORDS_LINE_MAX_COST = Math.max(
+  ...(["quoted", "reminder"] as const).flatMap((kind) =>
+    (["tease", "direct", "soft"] as const).map((tone) =>
+      `\n- ${ownWordsPlanLine(kind, tone)}`.length
+    )
+  ),
+);
+/** 量到的餘裕（`PROMPT_BUDGET_PRINT=1` 時印出來，回報用）。 */
+const selfConsistencyBudget = {
+  minSaved: [Infinity, Infinity],
+  maxLength: 0,
+};
+
 Deno.test("all 20 SR Chat prompts stay bounded at the validated payload ceiling", () => {
   const srGirls = GIRL_PROFILES.filter((girl) => girl.rarity === "sr");
   const maxMemorySummary = "記".repeat(MAX_MEMORY_SUMMARY_LEN);
@@ -1096,8 +1113,52 @@ Deno.test("all 20 SR Chat prompts stay bounded at the validated payload ceiling"
           fixLength <= 80_300,
           `Photo-memory-fix chat ${fixLength} at ${profileId}/${difficulty}/${origin.id}`,
         );
+        // PRACTICE_SELF_CONSISTENCY 第 2 刀：這支開關 × 照片修正四種組合守同一套門檻。
+        // 平常那一輪（沒有多那一行）至少比舊版少 1,000；有證據才加的那一行就算出現、
+        // 而且是最長的那一句，整包也不超過執行期把關的門檻（上限減保留區）——最長的
+        // 平常請求不會被把關退回沒生效時的那一份。
+        for (const photoMemoryFix of [false, true]) {
+          const selfLength = buildChatPromptBundle(
+            request.turns,
+            request.profile,
+            {
+              ...originOptions,
+              agencyMode: "on",
+              ...(photoMemoryFix ? { photoMemoryFix: true } : {}),
+              selfConsistency: true,
+            },
+          ).messages.reduce((total, m) => total + m.content.length, 0);
+          const label =
+            `${profileId}/${difficulty}/${origin.id}/photoMemoryFix=${photoMemoryFix}`;
+          selfConsistencyBudget.minSaved[Number(photoMemoryFix)] = Math.min(
+            selfConsistencyBudget.minSaved[Number(photoMemoryFix)],
+            offLength - selfLength,
+          );
+          selfConsistencyBudget.maxLength = Math.max(
+            selfConsistencyBudget.maxLength,
+            selfLength,
+          );
+          assert(
+            selfLength <= offLength - 1_000,
+            `Self-consistency chat 只少了 ${
+              offLength - selfLength
+            } at ${label}`,
+          );
+          assert(
+            selfLength + OWN_WORDS_LINE_MAX_COST <=
+              CHAT_PROMPT_MAX_CHARS - CHAT_PROMPT_RETRY_RESERVE_CHARS,
+            `Self-consistency chat ${selfLength} at ${label}`,
+          );
+        }
       }
     }
+  }
+  if (Deno.env.get("PROMPT_BUDGET_PRINT") === "1") {
+    console.log(
+      `self-consistency budget: ${
+        JSON.stringify(selfConsistencyBudget)
+      } line=${OWN_WORDS_LINE_MAX_COST}`,
+    );
   }
 });
 

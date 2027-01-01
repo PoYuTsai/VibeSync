@@ -252,6 +252,11 @@ class PracticeChatState {
 
   /// 非空＝本輪沒有可貼句（她已封鎖／要求停止聯絡），這是原因說明。
   final String? hintNoPasteableReason;
+
+  /// [hintNoPasteableReason] 是「她還想聊，只給一句方向」（伺服器回 `noPasteableKind:
+  /// "guidance"`），不是要求停止聯絡。只跟著同一份提示的說明一起設；[copyWith] 換掉說明卻沒
+  /// 講這一格時自動回到 false（＝原本的保護畫面）。
+  final bool hintIsGuidanceOnly;
   final String? hintCoaching;
   final int hintUsedCount;
   final bool hintLimitReached;
@@ -375,6 +380,7 @@ class PracticeChatState {
     this.hasRetiredHintForCurrentTurn = false,
     this.hintReplies = const [],
     this.hintNoPasteableReason,
+    this.hintIsGuidanceOnly = false,
     this.hintCoaching,
     this.hintUsedCount = 0,
     this.hintLimitReached = false,
@@ -511,6 +517,7 @@ class PracticeChatState {
     bool? hasRetiredHintForCurrentTurn,
     List<PracticeHintReply>? hintReplies,
     Object? hintNoPasteableReason = _sentinel,
+    bool? hintIsGuidanceOnly,
     int? hintUsedCount,
     bool? hintLimitReached,
     Object? debrief = _sentinel,
@@ -602,6 +609,11 @@ class PracticeChatState {
       hintNoPasteableReason: identical(hintNoPasteableReason, _sentinel)
           ? this.hintNoPasteableReason
           : hintNoPasteableReason as String?,
+      // 說明沒動就沿用；說明被換掉（包含清成 null）而沒有明講，就不是只有方向。
+      hintIsGuidanceOnly: hintIsGuidanceOnly ??
+          (identical(hintNoPasteableReason, _sentinel)
+              ? this.hintIsGuidanceOnly
+              : false),
       hintCoaching: identical(hintCoaching, _sentinel)
           ? this.hintCoaching
           : hintCoaching as String?,
@@ -980,6 +992,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
       hintFailed: false,
       hintReplies: result.replies,
       hintNoPasteableReason: result.noPasteableReason,
+      hintIsGuidanceOnly: result.isGuidanceOnly,
       hintCoaching: result.coaching,
       hasRetiredHintForCurrentTurn: false,
       hintUsedCount: result.hintUsedCount,
@@ -3345,6 +3358,7 @@ class PracticeChatController extends StateNotifier<PracticeChatState> {
         // 「本輪沒有可貼句」是合法結果不是失敗；live 路徑先前漏設這欄，
         // UI 只看得到「已產生 0 則提示」，被誤讀成產生失敗（2026-08-08）。
         hintNoPasteableReason: result.noPasteableReason,
+        hintIsGuidanceOnly: result.isGuidanceOnly,
         hintCoaching: result.coaching,
         hintUsedCount: result.hintUsedCount,
         hintLimitReached: result.hintUsedCount >= kMaxPracticeHintsPerRound,

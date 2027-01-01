@@ -1,6 +1,6 @@
 import type { MomentMemoryPost } from "./moments_memory.ts";
 import type { ChatMessage } from "./prompt.ts";
-import type { PracticeProfile } from "./practice_persona.ts";
+import { type PracticeProfile, workplaceFor } from "./practice_persona.ts";
 import {
   flattenMultiBubbleText,
   scrubRawImageFilenames,
@@ -675,19 +675,27 @@ function highestLanding(
  * 同一句好話，起點高的人不會被起點低的人超過（`highestLanding`）：41 度的人不能因為剛跨過
  * 分界就輸給 40 度的人，不然先說錯一句反而比較熱。
  *
- * 小失誤補得快（規格 PR 6 的 `refill`）這張沒做，另開一張。
+ * `refill`＝小失誤扣掉、還沒補回來的分數（`nextHeatRefill`）。補回原本的溫度之前不打折；
+ * 超過原本的那一段照樣越熱越難升。只動溫度的加分，熟悉度不看它。省略或 0＝沒有待補，
+ * 算法跟沒有這個參數時一樣。不計分的那一句（`setAside`）不用它：那一句也不會讓待補減少，
+ * 用了就能一補再補。
  */
 export function withHeatPace(
   judgement: LearningJudgement,
   currentHeat: number,
   game?: { currentFamiliarity: number },
+  refill = 0,
 ): LearningJudgement {
   const rates = game ? GAME_HEAT_PACE : HEAT_PACE;
-  const delta = highestLanding(
+  const discounted = highestLanding(
     judgement.delta,
     currentHeat,
     (heat) => rates[temperatureBandFor(heat)],
   );
+  const delta =
+    judgement.delta > 0 && refill > 0 && !judgement.classification.setAside
+      ? Math.max(discounted, Math.min(judgement.delta, refill))
+      : discounted;
   const passed = judgement.classification.testHandling === "passed" &&
     judgement.familiarityDelta > 0;
   const familiarityDelta = game
@@ -726,6 +734,42 @@ export function withHeatPace(
     stage: stage.stage,
     stageLabel: stage.label,
   };
+}
+
+/** 待補最多記這麼多：一路失誤下來的大跌，不能靠兩三句就整段補回。 */
+export const HEAT_REFILL_MAX = 8;
+
+/** 存檔讀回來的待補：0 到 `HEAT_REFILL_MAX` 的整數才認，其餘（含 null）都是 null。 */
+export function heatRefillFromStored(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 &&
+      value <= HEAT_REFILL_MAX
+    ? value
+    : null;
+}
+
+/** 小失誤：沒接住、有點防禦、太急。越界、貶低她、沒接穩她的試探、她真的不高興了都不算。 */
+function isSmallSlip(c: TurnClassification): boolean {
+  return c.boundary !== "overstep" && c.connection !== "overstepped" &&
+    c.testHandling !== "failed" &&
+    !(c.partnerMood === "annoyed" &&
+      c.moodConfidence >= MOOD_STICKINESS_CONFIDENCE);
+}
+
+/**
+ * heat-scoring-v1：這一輪判完之後，小失誤還有幾分沒補回來。小失誤扣幾分記幾分，加幾分抵
+ * 幾分，0 分不動，最多記 `HEAT_REFILL_MAX`；大的失誤一分都不記，也把之前沒補完的清掉，
+ * 只能照越熱越難升慢慢來。`judgement` 要是這一輪最後定下來的那一份（打折、前提閘門之後）。
+ *
+ * 不計分的那一句（`setAside`）不動：判定順手寫她不高興也不清掉（規格 PR 6）。
+ */
+export function nextHeatRefill(
+  previous: number,
+  judgement: Pick<LearningJudgement, "delta" | "classification">,
+): number {
+  const carried = heatRefillFromStored(previous) ?? 0;
+  if (judgement.classification.setAside) return carried;
+  if (!isSmallSlip(judgement.classification)) return 0;
+  return Math.min(HEAT_REFILL_MAX, Math.max(0, carried - judgement.delta));
 }
 
 /**
@@ -1525,6 +1569,8 @@ function classifierSelfSources(opts: {
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
   herCircleFootprintLines?: readonly string[];
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
 }): string {
   // Codex R1 P1：貼文與摘要都是模型生成的，拔角括號＋摺換行，讓內容偽造不出
   // 新段落或新欄位名；整段再包進 <her_self_sources> 信封。
@@ -1542,7 +1588,11 @@ function classifierSelfSources(opts: {
         `興趣：${g.interestTags.join("、")}；生活：${
           g.lifestyleTags.join("、")
         }；` +
-        `自介：${g.selfIntro}；職業生活：${g.professionPrompt}`,
+        `自介：${g.selfIntro}；職業生活：${g.professionPrompt}` +
+        // 她講對自己在哪工作，不能被判成順著他編（accommodatingSelfFact）。
+        (opts.selfConsistency === true
+          ? `；工作的地方：${workplaceFor(g)}`
+          : ""),
     ),
   ];
   if (opts.herRecentMoments?.length) {
@@ -1716,6 +1766,8 @@ export function buildTurnClassifierMessages(opts: {
   premiseEnabled?: boolean;
   /** heat-response-v1：省略＝prompt 逐字不變；只在 agencyEnabled 時使用。 */
   probe?: ProbeJudgeNote;
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。只在 agencyEnabled 時使用。 */
+  selfConsistency?: boolean;
 }): ChatMessage[] {
   const latest = scrubRawImageFilenames(lastUserTurn(opts.turns)?.text ?? "");
   const baselineContext = opts.replyStyle
@@ -1853,6 +1905,8 @@ export function buildStandardAgencyClassifierMessages(opts: {
   herRecentMoments?: readonly MomentMemoryPost[];
   /** 生活圈 PR-10（修訂四十三）：同 buildTurnClassifierMessages；省略或空陣列＝逐字不變。 */
   herCircleFootprintLines?: readonly string[];
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
   /** Phase 5 WP6：多問一個 boundary（旗標未設時 prompt 逐位元組不變）。 */
   offenseLadder?: boolean;
   /**

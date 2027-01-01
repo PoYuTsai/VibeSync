@@ -2547,6 +2547,87 @@ export const GIRL_PROFILES: readonly PracticeGirlProfile[] = GIRL_SEEDS.map(
   buildGirlProfile,
 );
 
+// ── 她在哪裡工作（PRACTICE_SELF_CONSISTENCY；規格〈她要認得自己說過的話〉第 4 項）──
+// 2026-12-30 Nora 真機：她是接案的設計師、照片在工作室拍，卻說「我們公司」——設定只寫
+// 「你工作的場合」，沒寫是哪裡，她只好自己編。存檔裡也有數據分析師說「我們店裡」。
+//
+// 每種職業一句，寫成沒有主詞的事實（聊天接「你」、提示／拆解卡／評分器接「她」），
+// 不寫品牌、店名、機關名。跟她的大頭照（`photoScene`）對不上的個別角色寫在
+// `WORKPLACE_BY_NAME_ID`。聊天、提示、拆解卡、評分器、她的貼文五處都讀
+// `workplaceFor`，同一句（`practice_persona_test.ts` 鎖住 100 位）。
+//
+// 不放進 `PracticeGirlProfile`：那個物件有些路徑會整個序列化，多一欄開關關著時也會變。
+// server-only，App 不鏡像。
+/** 接案的那一句（規格原文）：沒有公司，所以不會有「我們公司」。 */
+export const WORKPLACE_FREELANCE = "自己接案，在工作室，沒有公司";
+
+const WORKPLACE_BY_PROFESSION: Readonly<Record<ProfessionId, string>> = {
+  college_student: "還在念大學，平常在學校上課，課餘打工",
+  graduate_student: "是研究生，平常待在學校的研究室",
+  flight_attendant: "在航空公司當空服員，工作都在飛機上",
+  nurse_hospital: "在醫院上班",
+  nurse_clinic: "在診所上班",
+  dental_assistant: "在牙醫診所上班",
+  luxury_sales: "在百貨公司的精品專櫃上班",
+  barista: "在咖啡店上班",
+  marketing_planner: "在公司的辦公室上班",
+  designer: "在設計工作室上班",
+  yoga_teacher: "在瑜珈教室教課",
+  fitness_coach: "在健身房帶課",
+  nail_artist: "在美甲工作室上班",
+  event_pr: "在公關公司上班，常跑活動現場",
+  bank_staff: "在銀行上班",
+  photographer: "在攝影工作室上班，常跑外拍",
+  product_manager: "在科技公司的辦公室上班",
+  pastry_chef: "在甜點店的廚房工作",
+  pet_groomer: "在寵物美容室上班",
+  stylist: "在造型工作室上班",
+  civil_servant: "在公家機關的辦公室上班",
+  occupational_therapist: "在醫院的治療室上班",
+  interior_designer: "在設計工作室上班，常跑工地現場",
+  florist: "在花店工作",
+  // 職業素材本來就寫「接案畫圖」。
+  illustrator: WORKPLACE_FREELANCE,
+  hair_stylist: "在髮廊上班",
+  data_analyst: "在公司的辦公室上班",
+  language_tutor: "當語言家教，一對一上課，沒有固定的辦公室",
+  mixologist: "在酒吧的吧台上班",
+  social_worker: "在社福機構上班，常出去訪視",
+  bookstore_staff: "在獨立書店上班",
+  indie_musician: "玩獨立樂團，平常在練團室排練",
+  inn_host: "在旅宿當管家",
+  hr_consultant: "在顧問公司的辦公室上班",
+  pharmacist: "在藥局上班",
+  podcast_editor: "在錄音室剪 Podcast",
+  chef: "在餐廳的廚房工作",
+  librarian: "在圖書館上班",
+  ceramic_artist: "在陶藝工作室做陶",
+  surf_instructor: "在海邊的衝浪店教課",
+  dance_teacher: "在舞蹈教室教課",
+  architect: "在建築事務所上班",
+  ux_researcher: "在科技公司的辦公室上班",
+};
+
+/** 跟職業那一句不一樣的個別角色：接案的四位，和大頭照寫明是自己的店／系上的。 */
+const WORKPLACE_BY_NAME_ID: Readonly<Record<string, string>> = {
+  joanne: WORKPLACE_FREELANCE,
+  nora: WORKPLACE_FREELANCE,
+  mina: WORKPLACE_FREELANCE,
+  june: WORKPLACE_FREELANCE,
+  elaine: "是研究生，平常待在系上的工作室",
+  mira: "在自家的咖啡店工作",
+  aileen: "在自己開的花店工作",
+};
+
+/**
+ * 她在哪裡工作：一句沒有主詞的事實（「在醫院上班」）。聊天接「你」，其餘接「她」。
+ * 100 位都有值。
+ */
+export function workplaceFor(girl: PracticeGirlProfile): string {
+  return WORKPLACE_BY_NAME_ID[girl.nameId] ??
+    WORKPLACE_BY_PROFESSION[girl.professionId];
+}
+
 const PROFILE_BY_ID = new Map(GIRL_PROFILES.map((g) => [g.profileId, g]));
 const PHOTO_IDS = new Set(GIRL_PROFILES.map((g) => g.photoId));
 const NAME_IDS = new Set(Object.keys(NAME_DISPLAY));

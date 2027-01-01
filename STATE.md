@@ -2,6 +2,127 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 「她要認得自己說過的話」PR 2
+
+- 分支 `claude/practice-self-consistency-pr2`，疊在 PR 8 收尾（`ba65a120a`）上。開關 `PRACTICE_SELF_CONSISTENCY`，**正式環境已是 `true`，部署後 agency on 的用戶直接生效**。沒有 migration、沒有改 App。
+- 內容：平常指令補「自己講過的都算自己講的」與她工作的地方（100 位，`workplaceFor`；同一句進提示、拆解卡、評分器、貼文）；他原樣引用她講過的話的那一輪，本輪計畫多一行要她照認；她這一則把自己的詞賴給他時，用既有的第二次機會重寫一次（重寫失敗、逾時、又賴、時間不夠都送第一句；整輪仍最多兩發）。對話串存的角色跟請求不符的那一輪不判斷。指令離上限（80,300）不到 400 字時，這一輪只關 PR 2 新增的、PR 1 行為照常，送給模型的內容與部署前逐位元組相同。
+- 驗證（head `6b8a5db9b`）：practice-chat 3,601 passed、CI 清單 6,010 passed。`deno fmt`／`lint` 各剩 1 個在 `prompt_test.ts`，基準就有。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-self-consistency-pr2/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `a1cab2958` | `f0298c514322292cf715297f2ec7ab867dbc8d04dc255f8b99b022e6d3db2704` | `d38424430623fce0e4ceade9f64682060b1b7baec35d24c3d090a154b1d5af33` | BLOCKED（跨角色認帳、新增守門讓正常回覆 500、指令超過上限） |
+| 2 | `c95aaba10` | `2bb2caa5d190eff8ab01082b28ab7c978108a5fad3c111ac0d34c2ff9f67c9d8` | `59e396580e8b15f8eb8702e356479e0f84cdf1fd4f79f893e45ec8b43acf4bf0` | BLOCKED（第二發追加指令仍超過上限；跨角色降為 P2） |
+| 最終 head | `bd1a5314f` | `e8fa1f637a1d72537c1f096e05983d3e1a26a81cf5ca82968227de77e3f191d3` | `12e09066893af625e533d872af255f3eff666161a10aeff77a3046032ad6e9a3` | BLOCKED（退回時連 PR 1 行為也關掉） |
+| 再審 | `6b8a5db9ba012af1e4abec5e4e1d9da6fe8ce60b` | `afd198b71f972c0dd911fe924f30e66aa53f48c89f77628d8cfd1d34b741bc1f` | `5551c3a084796160eb9bbe6ed3b64fd6bd35b9b2ddf47610df134f2f390ab3f8` | APPROVED_WITH_RISK |
+
+- 再審的例外：Eric 2026-12-31「修好再審」。範圍：只確認上一輪擋的那一項；停止條件：仍 BLOCKED 就不再送。
+- 主審確認（再審）：新增超限 0／688；退回的 493 格 messages、發數、Response、RPC 與基準相同；開關未生效 0／31,200；落帳差異 0。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-01 原話「推」（回覆我列出五項各自的主要風險、把「接受風險並推上 main」列為第 1 項且預設為推、推送整合 head `150346fbb` 的那則訊息）。
+- 殘餘：
+  1. P2：同一個對話串換過角色之後，舊角色說過的話會被新角色認帳（伺服器不存訊息、沒有按角色起算的計數；正常操作走不到，舊場次角色讀不出來用預設角色時可能發生）。只影響自己的帳號，不多扣。
+  2. P2：誤認時多重寫一次（最多多等約 30 秒，可能把正確回答改成認帳）；漏認；兩個判斷最壞 22–50 ms；Haiku 降級後可能打到第三發（基準既有上限內）。
+  3. P3：觸發輪的指令只比舊版少約 948–965 字（低於 1,000）；`PRACTICE_PROMPT_POLICY_VERSION` 沒升；退回那一輪評分器仍帶工作地點。
+- 教訓：(a) 退回路徑的對照組要用「部署前的樹、同樣的開關」印 golden，不是新版關開關；(b) 把關要量每一次送給模型的內容，不只第一發；(c) 這張不新增守門標籤。
+## 「小失誤補得快」（含 migration，未套用）
+
+- 分支 `claude/practice-heat-refill`，疊在 PR 8 收尾（`ba65a120a`）上。開關 `PRACTICE_HEAT_SCORING`，沒設。
+- **migration `supabase/migrations/20261231120000_practice_heat_refill.sql` 沒有套用到任何共用或正式資料庫。** 上線順序：先套 migration，再推 Edge；每一步要 Eric 逐項授權。整份要在同一個交易裡套（`SET LOCAL lock_timeout = '3s'`）。
+- 內容：`practice_chat_sessions` 加三個可空欄位（`heat_refill`、`heat_refill_at`、`heat_refill_profile_id`）；新函式 `get_practice_heat_refill`、`update_practice_learning_state_v2`（只給 service_role）。分數、待補、角色同一句 UPDATE，預期值都對得上才寫。舊函式沒動；舊函式寫過之後待補自動失效。
+- Edge：計分生效時讀一次待補（期限 1,500 ms），讀得到走 v2（期限 2,500 ms），讀不到走舊函式＝原本算法。v2 只有函式不存在才改走舊函式；其他失敗一律成敗不明：不再寫、這一輪 0 分、回 200。
+- 與規格的出入（要問 Bruce）：待補存帳本列而不是 `replyStyle.refill`；**每一場從 0 開始，不跨場接續**；同一場換角色從 0；`setAside` 那句不用也不減待補。
+- 驗證（head `ddc0bf103`）：practice-chat 3,580 passed、CI 清單 5,981 passed；PGlite 8 passed；本機用完即丟的 PostgreSQL 16 演練 83 項全過。`.github/workflows/flutter-ci.yml` 的 Postgres 步驟多一支測試檔。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-refill/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `97bc4bfd8` | `aaec9e5066fef844d0a2db179607888bff6aa43dd0c2a86aa16ddaeb158efa85` | `f391216438e8edb5d1697636d474a653299a9249bdde298214c6cd60fbe592e6` | BLOCKED（鎖表、同場換角色、新 RPC 沒有期限） |
+| 2 | `ddc0bf1034fc3cfb5e56f5f02fdcb110f7adec47` | `0c2e3d813b70654d2bca42c7db53ea07f5cad8a0521f489c594a60fed2e1da17` | `55494c836b11887248accd846904ad2e2eaf045c731a6a8eaa6d45e0225f4ad5` | APPROVED_WITH_RISK |
+
+- 主審確認：開關未生效 0／2,016（migration 已套與未套）；190 個失敗案例都回 200、扣點與基準相同；換角色多升 0 度；權限與跨帳號隔離通過。主審沒有獨立重跑多連線鎖競爭（他的環境起不了 PostgreSQL）。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-01 原話「推」（回覆我列出五項各自的主要風險、把「接受風險並推上 main」列為第 1 項且預設為推、推送整合 head `150346fbb` 的那則訊息）。
+- 殘餘（都只在計分開關開著時）：
+  1. P2：v2 寫入成敗不明的那一輪，回應與關係列是舊分數，帳本可能已是新分數；下一場從關係列的舊分數開始（扣分的情況等於漏扣一次）。沒有重複加分、沒有多扣點。開計分開關前評估。
+  2. 重送算下一回合（基準既有）；待補按判定的分數記、不是按實際損失；同一交易內新舊函式的戳記相同。
+- 套用 migration 時用 `prod-migration-apply-recipe` 的做法；套後要驗：三個欄位、兩支函式、anon 呼叫被拒。
+## 提示「App 一定拒收的提示不扣點」（沒有開關，部署即生效）
+
+- 分支 `claude/practice-hint-blank-card`，疊在 PR 8 收尾（`ba65a120a`）上。沒有 migration。App 只多三行註解與一支合約測試。
+- 問題（main 既有）：模型回的提示卡若有一格只含 Dart `trim()` 會清、JS 不清的字（U+0085），或存好的草稿缺欄，伺服器照扣 1 則、App 把整份當格式錯拒收。
+- 做法：新純函式 `hint_app_contract.ts`（逐條對照 App 的提示解析）。`handler.ts` 的 `unreadableChargeResponse` 在現寫的落帳前與領走的結算前判斷：這次會扣點、且實際要送出去的那一份 App 會拒收 → 不結算、不扣、不存，回既有的 503（`practice_hint_generation_retryable`、`failureReason: "content"`）。其他一律照原本。不改選哪一發。
+- 驗證（head `99054d984`）：practice-chat 3,551 passed、CI 清單 5,960 passed；`flutter analyze --no-pub` No issues；practice_chat 2,677 全過。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-hint-blank-card/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `a13fa8b04` | `10ff999217285f41a5c075539b6866baf8b33d7b8f4a785ff781ffff02d7770d` | `f938bf8b8d6726cf480bf71aec6ba486f8743fb409c41335f173caf1ef3db880` | BLOCKED（打回換下一發讓免扣變扣點、預先寫的內容被換掉） |
+| 2 | `99054d984bfa91fff9e82deafb89416ec2b4e6cd` | `0c46f0927921dd93d2cf512fd56d546cba2efb8e963f78a10fa61d20d8d09403` | `aef6fd5285cc4e60a2d335a8f07ab8662ef93959928b206573d735e712f7cbbd` | APPROVED_WITH_RISK |
+
+- 主審確認：86,400 格多扣 0、App 收得下的 26,728 格全同、新增 503 的 15,968 格基準都是「200、扣點、App 拒收」、messages 與發數全同；解析契約 4,390 格誤擋 0、漏放 0。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-01 原話「推」（回覆我列出五項各自的主要風險、把「接受風險並推上 main」列為第 1 項且預設為推、推送整合 head `150346fbb` 的那則訊息）。
+- 殘餘（P2）：被擋的那一輪重按仍可能 503（領走的草稿不動，要到下一輪）；結算鎖內才知道的 409／429 被 503 蓋掉；免扣與已付重播的 App 拒收內容照舊送出；舊版 App 的解析差異與正式資料未核實；釋放寫入權的 RPC 失敗時最多兩分鐘內重按回 403（既有）；一個讀帳本與結算之間的競爭窗口仍會扣點後拒收（既有漏網）。
+- 可觀測：log `practice_chat_hint_unreadable_not_charged`。
+
+---
+
+## PR 8 收尾「拆解卡不教他約（新版 App 才給）＋App 請求大小保護」
+
+- 分支 `claude/practice-heat-pr8c`，疊在 PR 8 App 端（`00b7e92af`）上。開關沿用 `PRACTICE_HEAT_RESPONSE`，沒設。沒有 migration。
+- 伺服器：拆解卡請求新增選填 `acceptsHeldDebrief`（只有布林 `true` 才算）。送了、帳本新手或 Game、她不談邀約時，送出那一刻把 `summary`／`suggestedLine`／`nextInviteMove`／`watchouts[i]`／`gameBreakdown.nextFirstLine`／`inviteDirection` 裡教他約、扭曲拒絕的句子整句拿掉；剩下的字沒有漢字、拉丁字母、注音、假名或數字就保留原文。沒送的請求拆解卡與基準相同。存檔、扣點、模型呼叫不變。提示路徑與基準逐行相同。
+- App：拆解卡請求送 `acceptsHeldDebrief: true`；`practiceChatBodyWithinLimit`：整份請求（含 requestId）帶選填欄位超過 65,536 個 UTF-16 單位（與伺服器同一量法）、拿掉就不超過時拿掉再送，套在 `acceptsHeldDebrief` 與 `acceptsGuidanceOnlyHint`。
+- 退回沒做：「預取提示照實際扣點送出」（會讓 App 拒收、讓免扣變扣點）。預取換稿時序維持既有殘餘，要徹底解要改結算 RPC（migration）。
+- 驗證（head `60ae44d5d`）：practice-chat 3,536 passed、CI 清單 5,945 passed（伺服器自 `9b28bcb46` 起未變）；`flutter analyze --no-pub` No issues；practice_chat 三個目錄 2,674 全過。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8c/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `8db5fe5d9` | `2bc1b5531240fa2968b3d8ae58d4ac871d927120bf9a4edb2dab17a94b5996de` | `4d9dece9cd09bca2728638335e26cb02c7cbb4c0ef586bb5b26f94bb6867bd7d` | BLOCKED（413、白名單反例、預取修正的兩個退步） |
+| 2 | `9b28bcb46` | `f621518fe1e8c171f510e2b53ceb233f208bcf5d24d48897ce14cbe113bb7be7` | `b73260c345a1f08c99ec3b2d00386a824fd692d3ab2e8986addadd182a3e3db4` | BLOCKED（大小保護連位元組數超線也拿掉欄位 → 免扣變扣點；退回成只照伺服器量法） |
+| 最終 head | `60ae44d5d8f385a4ef4c4411a1c49cb5ca4993aa` | `f8451f31e7fb6d21975116c57189ea1a9555ba7db3dde8757f7d2869dfd9f8b0` | `0b68ce620a6364c672a39d6edfc0b4f562ca78604e031017a4d0619a3aa08625` | APPROVED_WITH_RISK |
+
+- 主審確認（最終 head）：2,560 格邊界中兩版都 200 的 2,168 格扣點、回應、RPC 不同 0；200 變 413 為 0；413 變 200 為 372；開關未生效 0/22,032；拆解卡新增拒收或空白 0/7,290。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-01 原話「推」（回覆我列出五項各自的主要風險、把「接受風險並推上 main」列為第 1 項且預設為推、推送整合 head `150346fbb` 的那則訊息）。
+- 殘餘與另案：
+  1. **main 既有（不是這張造成）**：模型回的提示卡若只有 U+0085 這類 Dart `trim()` 會清掉的字，伺服器照扣 1 點、App 整份拒收（`malformed_hint`）。要另開一張修（伺服器逐卡驗證後只回可貼的卡，或那一發不收）。
+  2. 預取換稿時序（pr8b 最終審查的 P2）。
+  3. 重播與首次畫面可能不同；拆解卡整格都在教他約時原文照送；認字漏認誤認（回報 Bruce）。
+- 教訓：(a) 新增請求欄位要算進伺服器的大小上限；(b) 保護用的判斷要跟被保護的那一端用同一種量法，「多保守一點」會改到別的行為；(c) 審查中順手多補的東西（預取修正、把提示也換白名單）兩次都變成新的擋項，不在範圍內的不要動。
+
+---
+
+## PR 8 App 端「新版 App 能收只給一句方向的提示」
+
+- 分支 `claude/practice-heat-pr8-app`，基準 `origin/main` `fe48308ef`。只改 App（`lib/features/practice_chat/` 四個檔＋測試），不改伺服器。
+- 內容：提示與預取提示的請求多帶 `acceptsGuidanceOnlyHint: true`；回應帶 `noPasteableKind: "guidance"`（且沒有可貼句、有說明）時只顯示那一句方向（key `practice-hint-guidance`），沒有回覆卡、套用、教練說明；重按確認框文案照規格。伺服器開關關著或回應沒有這一格時行為不變。
+- 沒做：規格的 `shouldRefetchStoredHint`（依賴伺服器沒有的 `inviteChecked`）；拆解卡；標題列「提示 扣 1 則」字樣沒改。
+- 驗證（head `3d3458ad1`）：`flutter analyze --no-pub` No issues；`flutter test --no-pub test/unit/features/practice_chat test/widget/features/practice_chat test/features/practice_chat` 2,645 全過。截圖四張在 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8-app/shots/`。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2026-12-31-practice-heat-pr8-app/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `3d3458ad12edaee7fd400ced4dcb85b25dd476dd` | `80af48143dd0086797bbbffc57d83855b650469d2263c50da43bf3d551fead6b` | `53538816b82e80adee34ac3c230716c85e4a2b9427b3474ed568e9ef9de168b5` | APPROVED_WITH_RISK（第 1 輪就過） |
+
+- 主審以讀程式為主，沒有跑 Flutter 測試。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-01 原話「推」（回覆我列出五項各自的主要風險、把「接受風險並推上 main」列為第 1 項且預設為推、推送整合 head `150346fbb` 的那則訊息）。
+- 開 `PRACTICE_HEAT_RESPONSE` 前要處理：P2 重按確認框寫「不扣聊天額度」，但再按一次若這次寫出能用的卡會照扣 1 則（文案是 Bruce 的規格，回報他；主審建議改成「若仍只給方向，不扣聊天額度；若產生一般回覆，會扣 1 則」）；標題列「提示 扣 1 則」與確認框字面矛盾；P3 說明只有零寬字元時畫面看似空白（現行伺服器是固定文案，不會發生）；補測同輪由方向轉一般卡、402、429。
+
+---
+
 ## PR 8 重做（伺服器）「提示在送出那一刻才過濾，只給新版 App」
 
 - 分支 `claude/practice-heat-pr8b`，基準 `origin/main` `ed22b79d1`。開關沿用 `PRACTICE_HEAT_RESPONSE`（agency `on`、新手與 Game），沒設。沒有 migration、沒有改 App、沒有新增存檔。

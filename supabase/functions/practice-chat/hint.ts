@@ -26,7 +26,7 @@ import {
 import type { PracticeSceneContext } from "./life_schedule.ts";
 import { taipeiNowLabel, type TaipeiTimeContext } from "./time_context.ts";
 import type { AcquaintanceOrigin } from "./acquaintance_origin.ts";
-import type { PracticeProfile } from "./practice_persona.ts";
+import { type PracticeProfile, workplaceFor } from "./practice_persona.ts";
 import {
   clipUtf16Safe,
   flattenMultiBubbleText,
@@ -1353,6 +1353,8 @@ function profileToEvidence(
   includeCoachingStandard = false,
   /** heat-response-v1：false＝不帶「她會怎麼考他」那兩行。 */
   includeTestStyle = true,
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  workplace = false,
 ): string {
   const girl = profile.girl;
   const identity = [
@@ -1361,6 +1363,9 @@ function profileToEvidence(
     `persona: ${profile.personaLabel}`,
     `difficulty: ${profile.difficultyLabel}`,
     `profession: ${girl.professionLabel}`,
+    // 中文標籤，理由同下面「她的大頭照」。Game 的精簡版也帶：教練不知道她在哪工作，
+    // 就會把她講對的話當成講錯。
+    ...(workplace ? [`她工作的地方：${workplaceFor(girl)}`] : []),
   ];
   if (compactForGame) return identity.join("\n");
   const gameStrategy = includeGameStrategy ? buildGameStrategy(profile) : null;
@@ -1407,6 +1412,8 @@ export function hintTrustedFactualEvidence(opts: {
    * 功能時同一份證據。
    */
   quotedPostBody?: string | null;
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
 }): { shared: string[]; partner: string[]; claims: HintFactClaim[] } {
   return {
     // 認識管道是 server 給的既定共同背景（不是使用者聲稱），故列為 shared 可信
@@ -1424,6 +1431,9 @@ export function hintTrustedFactualEvidence(opts: {
         opts.profile,
         false,
         opts.practiceMode === "game",
+        false,
+        true,
+        opts.selfConsistency === true,
       ),
       opts.quotedPostBody ?? "",
     ].filter((value) => value.trim().length > 0),
@@ -1845,6 +1855,8 @@ export function buildHintMessages(opts: {
   probeGuide?: boolean;
   /** heat-response-v1：她現在願意到哪。有它，邀約只留一個方向。省略＝prompt 逐字不變。 */
   heatState?: HintHeatState | null;
+  /** PRACTICE_SELF_CONSISTENCY：多一行她在哪裡工作（`workplaceFor`，跟聊天同一句）。省略＝逐字不變。 */
+  selfConsistency?: boolean;
 }): ChatMessage[] {
   const score = clampTemperature(opts.temperatureScore);
   // 回合下限只給新手：game 有自己更快的 FSM 下限，傳 0 顆球等於不套。
@@ -2024,6 +2036,7 @@ export function buildHintMessages(opts: {
             false,
             true,
             !opts.probeGuide,
+            opts.selfConsistency === true,
           )
         }\n\n` +
         `transcript evidence:\n${hintTurnsToPromptTranscript(opts.turns)}\n\n` +

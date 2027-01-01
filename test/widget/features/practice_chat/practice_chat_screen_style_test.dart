@@ -2863,6 +2863,225 @@ void main() {
     expect(controller.currentState.hintUsedCount, 1);
   });
 
+  // ── 練習室升溫 PR 8（App 端）：「只給一句方向」的空提示 ──
+  // 伺服器回 replies: []＋noPasteableReason＋noPasteableKind: "guidance"（她還想聊，只是這次
+  // 沒有適合直接送出的句子）。畫面只給那一句方向：沒有教練說明、沒有可貼的卡、沒有「套用」、
+  // 沒有禁止圖示、不勸他結束練習。沒有 guidance 的空提示照原本的保護畫面（上面兩條）。
+  group('只給一句方向的提示', () {
+    const guidance = '她說過先不要見面。接著她剛才的話聊就好。';
+    const coaching = '先接住她剛說的，普通聊天就好。之後再看她願不願意多聊。';
+
+    Future<_SeededPracticeChatController> pumpHintPanel(
+      WidgetTester tester, {
+      List<PracticeHintReply> replies = const [],
+      String? reason = guidance,
+      bool guidanceOnly = true,
+    }) async {
+      final seed = revealedPreMsgSeed().copyWith(
+        learningMode: PracticeLearningMode.beginner,
+        temperatureScore: 40,
+        messages: const [
+          PracticeMessage(role: 'user', text: '這週末要不要一起去看展'),
+          PracticeMessage(role: 'ai', text: '我這陣子想先聊聊就好'),
+        ],
+        aiReplyCount: 1,
+        hintReplies: replies,
+        hintNoPasteableReason: reason,
+        hintIsGuidanceOnly: guidanceOnly,
+        hintCoaching: coaching,
+        hintUsedCount: 1,
+      );
+      final controller = _SeededPracticeChatController(
+        seed: seed,
+        repository: repo,
+      );
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            practiceChatControllerProvider.overrideWith((ref) => controller),
+            subscriptionProvider.overrideWith(
+              (ref) => _SeededSubscriptionNotifier(
+                const SubscriptionState(
+                  tier: SubscriptionTierHelper.starter,
+                  monthlyLimit: 100,
+                  dailyLimit: 30,
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: PracticeChatScreen()),
+        ),
+      );
+      return controller;
+    }
+
+    final panel = find.byKey(const ValueKey('practice-hint-panel'));
+    Finder inPanel(Finder matching) =>
+        find.descendant(of: panel, matching: matching);
+
+    testWidgets('只看得到那一句方向：沒有教練說明、沒有任何可貼的卡與套用', (tester) async {
+      await pumpHintPanel(tester);
+
+      expect(panel, findsOneWidget);
+      // 自動展開，那一句方向看得到（只出現一次）。
+      final row = find.byKey(const ValueKey('practice-hint-guidance'));
+      expect(row, findsOneWidget);
+      expect(find.text(guidance), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text(guidance)),
+          findsOneWidget);
+      // 沒有可貼的卡、沒有任何「套用」。
+      for (var i = 0; i < 3; i++) {
+        expect(find.byKey(ValueKey('practice-hint-reply-$i')), findsNothing);
+      }
+      expect(find.text('套用'), findsNothing);
+      // 不是要求停止聯絡：沒有禁止圖示、不勸他結束練習、不說「沒有可以送出的訊息」。
+      expect(find.byKey(const ValueKey('practice-hint-no-pasteable')),
+          findsNothing);
+      expect(find.byKey(const ValueKey('practice-hint-end-practice')),
+          findsNothing);
+      expect(find.text('結束練習，看拆盤'), findsNothing);
+      expect(inPanel(find.byIcon(Icons.block_outlined)), findsNothing);
+      expect(find.text('這輪沒有可以送出的訊息'), findsNothing);
+      // 照規格只出現那一句：不重複教練說明，也沒有「看完整心法」。
+      expect(find.textContaining('先接住她剛說的'), findsNothing);
+      expect(find.textContaining('之後再看她願不願意多聊'), findsNothing);
+      expect(find.byKey(const ValueKey('practice-hint-coaching-more')),
+          findsNothing);
+      expect(find.textContaining('看完整'), findsNothing);
+      expect(inPanel(find.byIcon(Icons.psychology_alt_outlined)), findsNothing);
+      // 方向那一句不能被點來填進輸入框。
+      await tester.tap(find.text(guidance));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          isEmpty);
+    });
+
+    testWidgets('收合時摘要是那一句方向，不寫「沒有可以送出的訊息」', (tester) async {
+      await pumpHintPanel(tester);
+
+      await tester
+          .tap(find.byKey(const ValueKey('practice-hint-toggle-button')));
+      await tester.pumpAndSettle();
+
+      expect(
+          find.byKey(const ValueKey('practice-hint-guidance')), findsNothing);
+      final summary =
+          find.byKey(const ValueKey('practice-hint-collapsed-summary'));
+      expect(summary, findsOneWidget);
+      expect(find.descendant(of: summary, matching: find.text(guidance)),
+          findsOneWidget);
+      expect(find.text('這輪沒有可以送出的訊息'), findsNothing);
+      expect(find.text('套用'), findsNothing);
+    });
+
+    testWidgets('再按一次提示先問，字照規格；取消就不送', (tester) async {
+      final controller = await pumpHintPanel(tester);
+
+      await tester.tap(find.byKey(const ValueKey('practice-hint-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('再要一次提示？'), findsOneWidget);
+      expect(
+        find.text('這輪的方向已經給了：接著她剛才的話聊。\n'
+            '再按一次仍會用掉 1 顆提示（不扣聊天額度），結果大概差不多。'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('教練建議先收手'), findsNothing);
+      expect(find.textContaining('扣 1 則額度'), findsNothing);
+
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('再要一次提示？'), findsNothing);
+      expect(controller.currentState.isHintLoading, false);
+      expect(controller.currentState.hintUsedCount, 1);
+    });
+
+    testWidgets('沒有標成只有方向的空提示：照原本的保護畫面與確認文案', (tester) async {
+      await pumpHintPanel(
+        tester,
+        reason: '她已經明確要求停止聯絡並封鎖了你，這輪沒有任何適合送出的訊息。',
+        guidanceOnly: false,
+      );
+
+      expect(
+          find.byKey(const ValueKey('practice-hint-guidance')), findsNothing);
+      expect(find.byKey(const ValueKey('practice-hint-no-pasteable')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('practice-hint-end-practice')),
+          findsOneWidget);
+      expect(inPanel(find.byIcon(Icons.block_outlined)), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('practice-hint-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('這輪已判定沒有可以送出的句子，教練建議先收手。\n'
+            '再按一次仍會用掉 1 顆提示、扣 1 則額度，而且判定大概率不會變。'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('只有一張卡：照一般提示顯示那一張，可以套用', (tester) async {
+      const only = '那妳今天過得怎麼樣？';
+      await pumpHintPanel(
+        tester,
+        replies: const [
+          PracticeHintReply(
+            type: PracticeHintReplyType.steady,
+            label: '不扣分回覆',
+            text: only,
+          ),
+        ],
+        reason: null,
+        guidanceOnly: false,
+      );
+
+      expect(
+          find.byKey(const ValueKey('practice-hint-reply-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('practice-hint-reply-1')), findsNothing);
+      expect(find.text('套用'), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('practice-hint-guidance')), findsNothing);
+      expect(find.byKey(const ValueKey('practice-hint-no-pasteable')),
+          findsNothing);
+      expect(find.text('先接住她剛說的，普通聊天就好。'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('practice-hint-reply-0')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          only);
+    });
+
+    testWidgets('狀態對不上（標了只有方向卻還有卡）：照一般提示，不出現方向那一列', (tester) async {
+      await pumpHintPanel(
+        tester,
+        replies: const [
+          PracticeHintReply(
+            type: PracticeHintReplyType.warmUp,
+            label: '加分回覆',
+            text: '我也想聽你多講一點。',
+          ),
+          PracticeHintReply(
+            type: PracticeHintReplyType.steady,
+            label: '不扣分回覆',
+            text: '聽起來很棒，哪一段最有趣？',
+          ),
+        ],
+        reason: null,
+        guidanceOnly: true,
+      );
+
+      expect(
+          find.byKey(const ValueKey('practice-hint-guidance')), findsNothing);
+      expect(
+          find.byKey(const ValueKey('practice-hint-reply-0')), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('practice-hint-reply-1')), findsOneWidget);
+      expect(find.text('套用'), findsNWidgets(2));
+    });
+  });
+
   testWidgets('hint panel can fill the composer with a suggested reply',
       (tester) async {
     const suggestedReply = '我也想聽你多講一點。';

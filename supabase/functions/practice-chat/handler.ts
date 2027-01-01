@@ -88,6 +88,7 @@ import {
   isHintPrefetchEnabled,
   isReplayableModelHintResult,
 } from "./hint_prefetch.ts";
+import { hintContentRejectedByApp } from "./hint_app_contract.ts";
 import {
   type DrawSupabaseClient,
   handleDrawProfile,
@@ -97,10 +98,17 @@ import {
 import {
   buildChatPromptBundle,
   buildDebriefMessages,
+  CHAT_PROMPT_MAX_CHARS,
   type ChatAgencyDecision,
+  chatPromptChars,
   PRACTICE_PROMPT_POLICY_VERSION,
+  SELF_CONSISTENCY_POLICY_VERSION,
 } from "./prompt.ts";
-import type { TurnResponsePlan } from "./turn_response_plan.ts";
+import {
+  OWN_WORDS_REWRITE_INSTRUCTION,
+  type TurnResponsePlan,
+} from "./turn_response_plan.ts";
+import { partnerDisownedOwnWords } from "./own_words.ts";
 import {
   heatStyleBeforeTurn,
   nextReplyStyleState,
@@ -109,7 +117,7 @@ import {
   styleStateForSession,
 } from "./reply_style_state.ts";
 import { inviteStoppedAfterGuardedReply } from "./invite_reading.ts";
-import { hintForHold } from "./invite_hold_serving.ts";
+import { debriefForHold, hintForHold } from "./invite_hold_serving.ts";
 import {
   effectiveStageFor,
   nextRepairing,
@@ -218,6 +226,8 @@ import {
 } from "./hint.ts";
 import { partnerPhotoDenialQuotes } from "./conversation_signals.ts";
 import {
+  DEADLINE_SAFETY_MARGIN_MS,
+  MIN_ATTEMPT_BUDGET_MS,
   runSingleShot,
   type SingleShotAttemptFailure,
   SingleShotExhaustedError,
@@ -293,10 +303,12 @@ import {
   buildStandardAgencyClassifierMessages,
   buildTurnClassifierMessages,
   clampTemperature,
+  heatRefillFromStored,
   type HeatScoringOptions,
   heldBackBy,
   type LearningJudgement,
   MOOD_STICKINESS_CONFIDENCE,
+  nextHeatRefill,
   parseStandardAgencyClassification,
   parseTurnClassification,
   type PartnerMood,
@@ -1763,6 +1775,205 @@ async function updateLearningState(opts: {
   return learningStateUpdateResultFromData(data);
 }
 
+/** 小失誤補得快那兩支 RPC 最多等多久：等不到就當失敗，不能拖住已經扣點的請求。 */
+const HEAT_REFILL_READ_TIMEOUT_MS = 1_500;
+const HEAT_REFILL_WRITE_TIMEOUT_MS = 2_500;
+
+type HeatRefillRpcAnswer = Awaited<ReturnType<PracticeSupabaseClient["rpc"]>>;
+/** supabase-js 的查詢可以接 AbortSignal（`.abortSignal()`）；測試的假 client 沒有。 */
+type AbortableHeatRefillRpc = PromiseLike<HeatRefillRpcAnswer> & {
+  abortSignal?: (signal: AbortSignal) => PromiseLike<HeatRefillRpcAnswer>;
+};
+
+/**
+ * 送一支 RPC，最多等 `timeoutMs`。等不到就回 `"timeout"`，並且把那個請求取消掉（client 支援
+ * 的話）；取消不保證資料庫那邊沒做完，所以呼叫端一律把 `"timeout"` 當成敗不明。計時器一定
+ * 清掉（Deno 的測試會檢查）。
+ */
+async function heatRefillRpcWithin(
+  supabase: PracticeSupabaseClient,
+  fn: string,
+  params: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<HeatRefillRpcAnswer | "timeout"> {
+  const controller = new AbortController();
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const query = supabase.rpc(fn, params) as AbortableHeatRefillRpc;
+    return await Promise.race([
+      typeof query.abortSignal === "function"
+        ? query.abortSignal(controller.signal)
+        : query,
+      new Promise<"timeout">((resolve) => {
+        handle = setTimeout(() => {
+          controller.abort();
+          resolve("timeout");
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (handle !== undefined) clearTimeout(handle);
+  }
+}
+
+/** RPC 回一列：PostgREST 給的是只有一列的陣列，也接受直接給物件。其餘都是 null。 */
+function singleRpcRow(data: unknown): Record<string, unknown> | null {
+  const row = Array.isArray(data) && data.length === 1 ? data[0] : data;
+  return isPlainObject(row) ? row : null;
+}
+
+const isScore = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 &&
+  value <= 100;
+const isStoredRefill = (value: unknown): value is number | null =>
+  value === null || heatRefillFromStored(value) !== null;
+
+/** 這一場的帳本列現在記著多少待補。`tracked: false`＝這一輪不記也不用待補。 */
+type HeatRefillRead =
+  | { tracked: false }
+  | { tracked: true; stored: number | null };
+
+/**
+ * heat-scoring-v1「小失誤補得快」：讀這一場、這位角色還有幾分沒補回來。函式還沒上
+ * （migration 沒套）、讀失敗、等超過期限、回來的東西有任何一格不對，一律回
+ * `tracked: false`——這一輪就照沒有待補的算法走原本那支 `update_practice_learning_state`，
+ * 不影響回應。永遠不丟錯。
+ */
+async function readHeatRefillFailOpen(opts: {
+  supabase: PracticeSupabaseClient;
+  userId: string;
+  sessionId: string;
+  profileId: string;
+}): Promise<HeatRefillRead> {
+  let problem = "unexpected_result";
+  try {
+    const answer = await heatRefillRpcWithin(
+      opts.supabase,
+      "get_practice_heat_refill",
+      {
+        p_user_id: opts.userId,
+        p_session_id: opts.sessionId,
+        p_profile_id: opts.profileId,
+      },
+      HEAT_REFILL_READ_TIMEOUT_MS,
+    );
+    if (answer === "timeout") {
+      problem = "timeout";
+    } else if (answer.error) {
+      problem = answer.error.message;
+    } else {
+      const row = singleRpcRow(answer.data);
+      if (
+        row && row.session_exists === true && isStoredRefill(row.heat_refill)
+      ) {
+        return { tracked: true, stored: row.heat_refill };
+      }
+    }
+  } catch (e) {
+    problem = getErrorMessage(e);
+  }
+  logWarn("practice_heat_refill_read_failed", {
+    user: summarizeUser(opts.userId),
+    error: problem,
+  });
+  return { tracked: false };
+}
+
+/**
+ * `answered`＝資料庫有回答，而且每一格都看得懂（寫進去了，或對不上、帶回現在的值）。
+ * `missing`＝確定那支函式不存在（migration 沒套），什麼都沒寫。
+ * `unknown`＝其餘一切：等超過期限、任何其他錯誤、回來的東西有一格不對。不知道有沒有寫進去。
+ */
+type HeatRefillWrite =
+  | {
+    kind: "answered";
+    result: LearningStateUpdateResult;
+    stored: number | null;
+  }
+  | { kind: "missing" }
+  | { kind: "unknown" };
+
+/** PostgREST 找不到函式、Postgres 的 undefined_function：只有這兩個碼算「確定不存在」。 */
+const MISSING_FUNCTION_CODES = ["PGRST202", "42883"];
+
+/**
+ * 分數和待補同一筆寫入（`update_practice_learning_state_v2`）：兩個分數和資料庫記著的、這位
+ * 角色的待補都跟這一輪拿來算的一樣才寫，所以同一份待補不會被兩個請求各用一次。永遠不丟錯；
+ * 錯誤訊息只進 log，不往上丟（那段訊息帶著函式名，會被誤認成「學習欄位還沒建好」而回 503）。
+ */
+async function updateLearningStateWithRefill(opts: {
+  supabase: PracticeSupabaseClient;
+  userId: string;
+  sessionId: string;
+  profileId: string;
+  expectedTemperature: number;
+  expectedFamiliarity: number;
+  judgement: LearningJudgement;
+  expectedRefill: number | null;
+  newRefill: number;
+}): Promise<HeatRefillWrite> {
+  const failed = (kind: "missing" | "unknown", error: string) => {
+    logWarn("practice_heat_refill_write_failed", {
+      user: summarizeUser(opts.userId),
+      applied: kind === "missing" ? "no" : "unknown",
+      error,
+    });
+    return { kind };
+  };
+  try {
+    const answer = await heatRefillRpcWithin(
+      opts.supabase,
+      "update_practice_learning_state_v2",
+      {
+        p_user_id: opts.userId,
+        p_session_id: opts.sessionId,
+        p_expected_temperature_score: opts.expectedTemperature,
+        p_expected_familiarity_score: opts.expectedFamiliarity,
+        p_temperature_delta: opts.judgement.delta,
+        p_familiarity_delta: opts.judgement.familiarityDelta,
+        p_partner_mood: opts.judgement.partnerState?.mood ?? "neutral",
+        p_partner_inner_thought: opts.judgement.partnerState?.innerThought ??
+          "",
+        p_profile_id: opts.profileId,
+        p_expected_heat_refill: opts.expectedRefill,
+        p_new_heat_refill: opts.newRefill,
+      },
+      HEAT_REFILL_WRITE_TIMEOUT_MS,
+    );
+    if (answer === "timeout") return failed("unknown", "timeout");
+    if (answer.error) {
+      const code = (answer.error as { code?: unknown }).code;
+      return failed(
+        typeof code === "string" && MISSING_FUNCTION_CODES.includes(code)
+          ? "missing"
+          : "unknown",
+        answer.error.message,
+      );
+    }
+    const row = singleRpcRow(answer.data);
+    if (
+      !row || typeof row.updated !== "boolean" ||
+      !isScore(row.temperature_score) || !isScore(row.familiarity_score) ||
+      !(row.partner_mood === null ||
+        partnerMoodFromLedger(row.partner_mood) !== null) ||
+      !(row.partner_inner_thought === null ||
+        typeof row.partner_inner_thought === "string") ||
+      !isStoredRefill(row.heat_refill) ||
+      // 寫進去了，帶回來的待補就該是這一筆寫的那個數字。
+      (row.updated && row.heat_refill !== opts.newRefill)
+    ) {
+      return failed("unknown", "unexpected_result");
+    }
+    return {
+      kind: "answered",
+      result: learningStateUpdateResultFromData(row),
+      stored: row.heat_refill,
+    };
+  } catch (e) {
+    return failed("unknown", getErrorMessage(e));
+  }
+}
+
 async function persistGameStateFailOpen(opts: {
   supabase: PracticeSupabaseClient;
   userId: string;
@@ -1895,6 +2106,8 @@ async function judgeLearningState(opts: {
   agencyReadOnly?: boolean;
   /** PR #88 D：這一輪是性冒犯階梯的冷回格。階梯旗標未開時永遠 false。 */
   agencyOffenseCold?: boolean;
+  /** PRACTICE_SELF_CONSISTENCY：可信自我來源多一句她在哪裡工作。省略＝逐字不變。 */
+  selfConsistency?: boolean;
   /** Phase 3.5：分類器的可信自我來源；旗標 off 時 buildTurnClassifierMessages 不用。 */
   memorySummary?: string | null;
   herRecentMoments?: readonly MomentMemoryPost[];
@@ -1970,12 +2183,89 @@ async function judgeLearningState(opts: {
     ...(heatScoring ? { heatScoring } : {}),
     ...(heatResponse ? { testPassAsCaught: true } : {}),
   };
+  // 小失誤補得快：這一場、這位角色還有幾分沒補回來。跟判斷器同時送出，不多等一趟；讀不到
+  // 就是不記。每一場從 0 開始，同一場換了角色也從 0 開始。
+  const refillProfileId = opts.request.profile.girl.profileId;
+  const refillRead = heatScoring
+    ? readHeatRefillFailOpen({
+      supabase: opts.supabase,
+      userId: opts.userId,
+      sessionId: opts.sessionId,
+      profileId: refillProfileId,
+    })
+    : null;
+  /** 這一輪算分用的待補。null＝不記也不用，分數跟沒有這個功能時一樣。 */
+  let refill: number | null = null;
+  /** 帳本列現在記著的待補（null＝沒有有效的），寫入時拿來對。 */
+  let refillStored: number | null = null;
+  let refillReadUsed = false;
+  /** 新的那支寫入不知道成功沒有：這一輪不再寫任何東西。 */
+  let refillWriteUnknown = false;
+  const startRefill = async () => {
+    if (!refillRead || refillReadUsed) return;
+    refillReadUsed = true;
+    const read = await refillRead;
+    if (!read.tracked) return;
+    refillStored = read.stored;
+    refill = read.stored ?? 0;
+  };
   // 新手與 Game 的分數最後都經過下面這一支，所以「越熱越難升」只套這一次。
   const paced = (
     judgement: LearningJudgement,
     temperature: number,
     game?: { currentFamiliarity: number },
-  ) => heatScoring ? withHeatPace(judgement, temperature, game) : judgement;
+  ) =>
+    heatScoring
+      ? withHeatPace(judgement, temperature, game, refill ?? 0)
+      : judgement;
+  /**
+   * 算分並寫進帳本。沒有在記待補時，就是原本那一次寫入。有在記時，分數和新的待補同一筆
+   * 寫，結果只有三種：
+   * - 資料庫有回答：寫進去了就用它；對不上（別的請求先寫了）就改用帶回來的待補，呼叫端照
+   *   原本的流程用新分數重算一次。
+   * - 確定那支函式不存在：等於 migration 沒套，這一輪照沒有待補的算法走原本那支寫入。
+   * - 其餘一切：不知道有沒有寫進去。丟錯，這一輪不再寫任何東西（重算再寫，同一句會算兩次）。
+   */
+  const scoreAndWrite = async (
+    expectedTemperature: number,
+    expectedFamiliarity: number,
+    score: () => LearningJudgement,
+    plainWrite: (
+      judgement: LearningJudgement,
+    ) => Promise<LearningStateUpdateResult>,
+  ): Promise<
+    { judgement: LearningJudgement; result: LearningStateUpdateResult }
+  > => {
+    const judgement = score();
+    if (refill === null) {
+      return { judgement, result: await plainWrite(judgement) };
+    }
+    const wrote = await updateLearningStateWithRefill({
+      supabase: opts.supabase,
+      userId: opts.userId,
+      sessionId: opts.sessionId,
+      profileId: refillProfileId,
+      expectedTemperature,
+      expectedFamiliarity,
+      judgement,
+      expectedRefill: refillStored,
+      newRefill: nextHeatRefill(refill, judgement),
+    });
+    if (wrote.kind === "answered") {
+      if (!wrote.result.updated) {
+        refillStored = wrote.stored;
+        refill = wrote.stored ?? 0;
+      }
+      return { judgement, result: wrote.result };
+    }
+    refill = null;
+    if (wrote.kind === "unknown") {
+      refillWriteUnknown = true;
+      throw new Error("practice_heat_refill_write_unconfirmed");
+    }
+    const plain = score();
+    return { judgement: plain, result: await plainWrite(plain) };
+  };
   const applyGameLearningIfNeeded = (
     judgement: LearningJudgement,
     currentTemperature: number,
@@ -2325,6 +2615,7 @@ async function judgeLearningState(opts: {
         memorySummary: opts.memorySummary,
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
+        ...(opts.selfConsistency ? { selfConsistency: true } : {}),
         ...(opts.scorePremiseGate ? { premiseEnabled: true } : {}),
         // PR 9：照提示回不該比今天更容易被扣——貼提示的那一句，不加三級冒犯那一段。
         ...(opts.probe
@@ -2387,12 +2678,7 @@ async function judgeLearningState(opts: {
         fields: parsedClassification.repairedFields,
       });
     }
-    const protectedJudgement = protectedJudgementForSnapshot(
-      opts.currentTemperature,
-      opts.currentFamiliarity,
-      opts.currentPartnerState,
-      parsedClassification,
-    );
+    await startRefill();
     const updateLearning = async (
       expectedTemperature: number,
       expectedFamiliarity: number,
@@ -2418,11 +2704,24 @@ async function judgeLearningState(opts: {
       return learningStateUpdateResultFromData(data);
     };
 
-    const firstUpdate = await updateLearning(
-      opts.currentTemperature,
-      opts.currentFamiliarity,
-      protectedJudgement,
-    );
+    const { judgement: protectedJudgement, result: firstUpdate } =
+      await scoreAndWrite(
+        opts.currentTemperature,
+        opts.currentFamiliarity,
+        () =>
+          protectedJudgementForSnapshot(
+            opts.currentTemperature,
+            opts.currentFamiliarity,
+            opts.currentPartnerState,
+            parsedClassification,
+          ),
+        (judgement) =>
+          updateLearning(
+            opts.currentTemperature,
+            opts.currentFamiliarity,
+            judgement,
+          ),
+      );
     noteKnownScores(firstUpdate);
     if (!firstUpdate.updated) {
       if (
@@ -2431,17 +2730,23 @@ async function judgeLearningState(opts: {
       ) {
         throw new Error("learning_state_update_not_applied");
       }
-      const protectedRetryJudgement = protectedJudgementForSnapshot(
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
-        partnerStateFromUpdateResult(firstUpdate) ?? opts.currentPartnerState,
-        parsedClassification,
-      );
-      const secondUpdate = await updateLearning(
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
-        protectedRetryJudgement,
-      );
+      const retryTemperature = firstUpdate.temperatureScore;
+      const retryFamiliarity = firstUpdate.familiarityScore;
+      const { judgement: protectedRetryJudgement, result: secondUpdate } =
+        await scoreAndWrite(
+          retryTemperature,
+          retryFamiliarity,
+          () =>
+            protectedJudgementForSnapshot(
+              retryTemperature,
+              retryFamiliarity,
+              partnerStateFromUpdateResult(firstUpdate) ??
+                opts.currentPartnerState,
+              parsedClassification,
+            ),
+          (judgement) =>
+            updateLearning(retryTemperature, retryFamiliarity, judgement),
+        );
       noteKnownScores(secondUpdate);
       if (!secondUpdate.updated) {
         throw new Error("learning_state_update_not_applied");
@@ -2449,8 +2754,8 @@ async function judgeLearningState(opts: {
       return withAuthoritativeLearningScores(
         protectedRetryJudgement,
         secondUpdate,
-        firstUpdate.temperatureScore,
-        firstUpdate.familiarityScore,
+        retryTemperature,
+        retryFamiliarity,
       );
     }
     return withAuthoritativeLearningScores(
@@ -2460,6 +2765,16 @@ async function judgeLearningState(opts: {
       opts.currentFamiliarity,
     );
   } catch (e) {
+    // 小失誤補得快：新的那支寫入不知道成功沒有。不再寫任何東西，照「計分寫入失敗」回：
+    // 資料庫最後回報的分數、這一輪 0 分。
+    if (refillWriteUnknown) {
+      return withUnwrittenLearningScores(
+        fallback,
+        knownTemperature,
+        knownFamiliarity,
+        knownPartnerState,
+      );
+    }
     if (isMissingDualAxisLearningSchema(getErrorMessage(e))) {
       throw e;
     }
@@ -2480,18 +2795,38 @@ async function judgeLearningState(opts: {
         },
     );
     try {
-      const fallbackUpdate = await updateLearningState({
-        supabase: opts.supabase,
-        userId: opts.userId,
-        sessionId: opts.sessionId,
-        expectedTemperature: opts.currentTemperature,
-        expectedFamiliarity: opts.currentFamiliarity,
-        judgement: fallback,
-      });
+      // 判斷器壞掉時還沒讀過待補；讀得到就照樣跟分數同一筆寫（這一輪沒在記時，下面就是原本
+      // 那兩次寫入）。
+      await startRefill();
+      const plainFallbackWrite = (
+        expectedTemperature: number,
+        expectedFamiliarity: number,
+      ) =>
+      (judgement: LearningJudgement) =>
+        updateLearningState({
+          supabase: opts.supabase,
+          userId: opts.userId,
+          sessionId: opts.sessionId,
+          expectedTemperature,
+          expectedFamiliarity,
+          judgement,
+        });
+      const { judgement: firstFallback, result: fallbackUpdate } =
+        await scoreAndWrite(
+          opts.currentTemperature,
+          opts.currentFamiliarity,
+          () =>
+            refill === null ? fallback : fallbackForSnapshot(
+              opts.currentTemperature,
+              opts.currentFamiliarity,
+              opts.currentPartnerState,
+            ),
+          plainFallbackWrite(opts.currentTemperature, opts.currentFamiliarity),
+        );
       noteKnownScores(fallbackUpdate);
       if (fallbackUpdate.updated) {
         return withAuthoritativeLearningScores(
-          fallback,
+          firstFallback,
           fallbackUpdate,
           opts.currentTemperature,
           opts.currentFamiliarity,
@@ -2501,27 +2836,28 @@ async function judgeLearningState(opts: {
         fallbackUpdate.temperatureScore !== null &&
         fallbackUpdate.familiarityScore !== null
       ) {
-        const retryFallback = fallbackForSnapshot(
-          fallbackUpdate.temperatureScore,
-          fallbackUpdate.familiarityScore,
-          partnerStateFromUpdateResult(fallbackUpdate) ??
-            opts.currentPartnerState,
-        );
-        const retryUpdate = await updateLearningState({
-          supabase: opts.supabase,
-          userId: opts.userId,
-          sessionId: opts.sessionId,
-          expectedTemperature: fallbackUpdate.temperatureScore,
-          expectedFamiliarity: fallbackUpdate.familiarityScore,
-          judgement: retryFallback,
-        });
+        const retryTemperature = fallbackUpdate.temperatureScore;
+        const retryFamiliarity = fallbackUpdate.familiarityScore;
+        const { judgement: retryFallback, result: retryUpdate } =
+          await scoreAndWrite(
+            retryTemperature,
+            retryFamiliarity,
+            () =>
+              fallbackForSnapshot(
+                retryTemperature,
+                retryFamiliarity,
+                partnerStateFromUpdateResult(fallbackUpdate) ??
+                  opts.currentPartnerState,
+              ),
+            plainFallbackWrite(retryTemperature, retryFamiliarity),
+          );
         noteKnownScores(retryUpdate);
         if (retryUpdate.updated) {
           return withAuthoritativeLearningScores(
             retryFallback,
             retryUpdate,
-            fallbackUpdate.temperatureScore,
-            fallbackUpdate.familiarityScore,
+            retryTemperature,
+            retryFamiliarity,
           );
         }
       }
@@ -2566,6 +2902,8 @@ async function judgeStandardAgencyFailOpen(opts: {
   herRecentMoments?: readonly MomentMemoryPost[];
   /** 生活圈 PR-10（修訂四十三）：足跡裡她那一側的事實；沒注入足跡時是空的。 */
   herCircleFootprintLines?: readonly string[];
+  /** PRACTICE_SELF_CONSISTENCY：可信自我來源多一句她在哪裡工作。省略＝逐字不變。 */
+  selfConsistency?: boolean;
   /** Phase 5 WP6：多問／多解析一個 boundary（旗標未設時逐位元組不變）。 */
   offenseLadder?: boolean;
   /** heat-response-v1（PR 9）：越界的例子跟新手、Game 同一份；省略＝prompt 逐字不變。 */
@@ -2582,6 +2920,7 @@ async function judgeStandardAgencyFailOpen(opts: {
         memorySummary: opts.memorySummary,
         herRecentMoments: opts.herRecentMoments,
         herCircleFootprintLines: opts.herCircleFootprintLines,
+        ...(opts.selfConsistency ? { selfConsistency: true } : {}),
         ...(opts.offenseLadder ? { offenseLadder: true } : {}),
         ...(opts.offenceExamples ? { offenceExamples: true } : {}),
       }),
@@ -3061,6 +3400,12 @@ export function createPracticeChatHandler(
         // 貼文全域可見：只有 "true" 才開 style 層（"test" 不影響貼文）。
         replyStyleEnabled:
           deps.getEnv("PRACTICE_REPLY_STYLE_ENABLED") === "true",
+        // PRACTICE_SELF_CONSISTENCY：貼文多一句她在哪裡工作。同上，貼文全域可見：
+        // 這支開關和 agency 都要是 "true"（"test" 不影響貼文），其餘連 key 都不放。
+        ...(deps.getEnv("PRACTICE_SELF_CONSISTENCY") === "true" &&
+            deps.getEnv("PRACTICE_CONVERSATIONAL_AGENCY_ENABLED") === "true"
+          ? { workplaceEnabled: true }
+          : {}),
         storagePublicUrlBase: supabaseUrl.length > 0
           ? `${supabaseUrl}/storage/v1/object/public/${MOMENT_IMAGE_BUCKET}`
           : undefined,
@@ -3728,6 +4073,29 @@ export function createPracticeChatHandler(
       });
       return hold === "not_now" ? null : hold;
     };
+    /**
+     * heat-response-v1（PR 8 收尾）：拆解卡這一次請求實際送出去的樣子。三處送出拆解卡的地方
+     * （存檔重播兩條、現寫一條）都在組回應那一刻過這一支。
+     *
+     * 沒送 `acceptsHeldDebrief: true` 的請求（＝所有現有 App）第一行就回傳傳進來的同一個物件，
+     * 回應跟基準逐位元組相同。送了的請求，開關開著、帳本的模式是新手或 Game、她不談邀約時，
+     * 才把教他約、扭曲她拒絕的句子整句拿掉（`debriefForHold`）。只決定這一次看到什麼：存檔
+     * 存的是原稿，解析、守門、補救、落帳、扣點、模型呼叫都不看這裡；出任何錯都原卡照送。
+     */
+    const debriefServed = (
+      payload: Record<string, unknown>,
+    ): Record<string, unknown> => {
+      if (request.acceptsHeldDebrief !== true) return payload;
+      try {
+        if (
+          !heatOffenceRulesOn ||
+          !isAssistedPracticeMode(ledger.practiceMode ?? "standard")
+        ) return payload;
+        return debriefForHold(payload, inviteHoldOf(), true);
+      } catch {
+        return payload;
+      }
+    };
 
     if (request.mode === "hint") {
       if (!isAssistedPracticeMode(request.practiceMode)) {
@@ -3867,16 +4235,48 @@ export function createPracticeChatHandler(
       /** 這一次請求送出去的只有一句方向：算用掉一顆提示，不扣聊天額度。關著永遠是 false。 */
       const onlyGuidanceServed = (snapshot: Record<string, unknown>): boolean =>
         heatFeelingOn && servedOnHold(snapshot).guidanceOnly;
+      /** 這一次請求實際會送出去的那一份（`hintResponse` 送的就是它，再補上用量）。 */
+      const servedNow = (
+        snapshot: Record<string, unknown>,
+      ): Record<string, unknown> =>
+        heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot);
       const hintResponse = (
         snapshot: Record<string, unknown>,
         deductedThisCall = 0,
       ): Response =>
         jsonResponse(
           responsePayloadWithCurrentUsage(
-            heatFeelingOn ? servedOnHold(snapshot).hint : servedHint(snapshot),
+            servedNow(snapshot),
             deductedThisCall,
           ),
         );
+      /**
+       * 要扣聊天額度的那一刻才問的唯一一道：這一次請求實際會送出去的那一份，App 一定拒收
+       * （例如可貼句、標題或講評只有 U+0085：App 的 trim() 當成空的，整份丟掉）而且這次會扣點
+       * ——不結算、不扣，回既有的「提示產不出來」。不選別的候選、不改存檔、不多叫模型。
+       * App 收得下的、或這次本來就不扣點的（預先寫、測試帳號、只給一句方向），回 null＝照舊。
+       */
+      const unreadableChargeResponse = (
+        snapshot: Record<string, unknown>,
+        chargeQuota: boolean,
+      ): Response | null => {
+        if (!chargeQuota) return null;
+        const rejection = hintContentRejectedByApp(servedNow(snapshot));
+        if (rejection === null) return null;
+        logWarn("practice_chat_hint_unreadable_not_charged", {
+          user: summarizeUser(user.id),
+          practiceMode: request.practiceMode,
+          rejection,
+        });
+        return jsonResponse(
+          {
+            error: "practice_hint_generation_retryable",
+            retryable: true,
+            failureReason: practiceGenerationRetryAdvice(["schema_invalid"]),
+          },
+          503,
+        );
+      };
       const prefetchEnabled = isHintPrefetchEnabled(
         deps.getEnv("PRACTICE_HINT_PREFETCH_ENABLED"),
       );
@@ -3988,11 +4388,21 @@ export function createPracticeChatHandler(
             response: jsonResponse({ error: "practice_hint_not_ready" }, 503),
           };
         }
+        const settleChargeQuota = !accountIsTest &&
+          !onlyGuidanceServed(prefetched);
+        // 這一輪已經過期（請求帶的輪次跟帳本不同）時不在這裡擋：照舊交給結算 RPC 回 409，
+        // App 靠那個代碼停止重試。
+        const knownStale = request.expectedAiCount !== undefined &&
+          request.expectedAiCount !== ledger.aiCount;
+        const unreadable = knownStale
+          ? null
+          : unreadableChargeResponse(prefetched, settleChargeQuota);
+        if (unreadable) return { kind: "response", response: unreadable };
         const settleHintParams: Record<string, unknown> = {
           p_user_id: user.id,
           p_session_id: request.sessionId,
           p_request_id: hintRequestId,
-          p_charge_quota: !accountIsTest && !onlyGuidanceServed(prefetched),
+          p_charge_quota: settleChargeQuota,
           p_max_hints: MAX_HINTS_PER_ROUND,
           p_max_replies: MAX_AI_REPLIES,
           p_monthly_limit: limits.monthly,
@@ -4624,6 +5034,8 @@ export function createPracticeChatHandler(
           // Phase 4.1：只有旗標 `on` 才進 prompt。shadow 仍會算（下面的
           // telemetry），但 prompt 逐字與 off 相同——shadow 的契約。
           agencyCoaching: agencyMode === "on" ? hintAgencyCoaching : null,
+          // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
+          ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           ...hintHeatOptions,
           // PR 8：只改這一份指令——換成跟她、判斷器同一套說法（`probeGuide`），以及她現在
           // 願意到哪、談不談邀約（`heatState`，只讀這位角色自己的存檔；換了角色、沒有那一列
@@ -4658,6 +5070,7 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           // PR-9b：引用的那則是她自己發的，建議句提到它不算捏造。
           ...(hintQuotedMoment !== null
             ? { quotedPostBody: hintQuotedMoment.body }
@@ -4987,6 +5400,23 @@ export function createPracticeChatHandler(
       // `costDeducted` 與剩餘額度）照基準的算法，跟關著逐位元組相同。預先寫的那一發不問。
       const hintChargeQuota = recordPolicy.chargeQuota &&
         !onlyGuidanceServed(hintResult as unknown as Record<string, unknown>);
+      // 現寫：模型已經寫完、正要落帳扣點。App 一定拒收的那一份不落帳，放掉寫入權（跟落帳失敗
+      // 同一條路），回既有的 503。
+      const unreadableFresh = unreadableChargeResponse(
+        hintResult as unknown as Record<string, unknown>,
+        hintChargeQuota,
+      );
+      if (unreadableFresh) {
+        await releaseHintGeneration({
+          supabase,
+          userId: user.id,
+          sessionId: request.sessionId,
+          requestId: hintRequestId,
+          generationToken: hintGenerationToken,
+          legacyReplacement: hintLegacyReplacementClaimed,
+        });
+        return unreadableFresh;
+      }
       const generatedAt = (deps.now?.() ?? new Date()).toISOString();
       const generatedHintSnapshot = hintRequestId
         ? {
@@ -5190,7 +5620,9 @@ export function createPracticeChatHandler(
             source: "preflight",
           });
           return jsonResponse(
-            responsePayloadWithCurrentUsage(exactDebriefRequest.result),
+            responsePayloadWithCurrentUsage(
+              debriefServed(exactDebriefRequest.result),
+            ),
           );
         }
         const invalidated = await invalidateLegacyPracticeAiSnapshot({
@@ -5359,7 +5791,9 @@ export function createPracticeChatHandler(
               source: "claim",
             });
             return jsonResponse(
-              responsePayloadWithCurrentUsage(claimRow.stored_result),
+              responsePayloadWithCurrentUsage(
+                debriefServed(claimRow.stored_result),
+              ),
             );
           }
           const invalidated = await invalidateLegacyPracticeAiSnapshot({
@@ -5583,6 +6017,8 @@ export function createPracticeChatHandler(
                 : {}),
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
+              // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
+              ...(selfConsistencyOn ? { selfConsistency: true } : {}),
             }
             : {
               partnerState: partnerStateFromLedger(ledger) ??
@@ -5596,6 +6032,8 @@ export function createPracticeChatHandler(
               memorySummaryWrite: memorySummaryWriteOn,
               ...(debriefPartnerBlocked ? { partnerBlocked: true } : {}),
               ...debriefQuotedPost,
+              // PRACTICE_SELF_CONSISTENCY：她在哪裡工作，跟聊天同一句。
+              ...(selfConsistencyOn ? { selfConsistency: true } : {}),
             },
         );
         const debriefFactualEvidence = hintTrustedFactualEvidence({
@@ -5604,6 +6042,7 @@ export function createPracticeChatHandler(
           sceneContext,
           acquaintanceOrigin,
           memorySummary: promptMemorySummary,
+          ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           // PR-9b：引用的那則是她自己發的，拆解卡提到它不算捏造。
           ...(debriefQuotedMoment !== null
             ? { quotedPostBody: debriefQuotedMoment.body }
@@ -5966,7 +6405,9 @@ export function createPracticeChatHandler(
           : {}),
       });
       return jsonResponse(
-        responsePayloadWithCurrentUsage(authoritativeDebriefResponse),
+        responsePayloadWithCurrentUsage(
+          debriefServed(authoritativeDebriefResponse),
+        ),
       );
     }
 
@@ -6314,6 +6755,26 @@ export function createPracticeChatHandler(
      * 只有這道後檢查造成的重試才有值；既有守門造成的重試仍原樣重送。
      */
     let checkOutRewrite: string | null = null;
+    /**
+     * PRACTICE_SELF_CONSISTENCY 送出前檢查（規格第 3 項）的結果；沒命中、或開關關著是 null。
+     *   rewritten                  第一發命中，重寫那一發乾淨，送重寫的。
+     *   kept_first_still_disowned  重寫那一發又命中，送第一發。
+     *   kept_first_rewrite_failed  重寫那一發逾時、出錯、空白或被既有守門擋下，送第一發。
+     *   kept_first_no_time         剩餘時間不夠再打一發，送第一發。
+     *   kept_first_no_attempt      命中的已經是第二發（第一發被既有守門丟掉了），照送。
+     */
+    let selfDisownOutcome:
+      | "rewritten"
+      | "kept_first_still_disowned"
+      | "kept_first_rewrite_failed"
+      | "kept_first_no_time"
+      | "kept_first_no_attempt"
+      | "kept_first_prompt_budget"
+      | null = null;
+    /** PRACTICE_SELF_CONSISTENCY：這支開關多的字會讓指令超過上限，這一輪用沒生效時的那一份。 */
+    let selfConsistencySkipped: "prompt_budget" | null = null;
+    /** PRACTICE_SELF_CONSISTENCY：這一輪本輪計畫多的那一行是哪一種（沒有就是 null）。 */
+    let ownWordsLine: "quoted" | "reminder" | null = null;
     /** Phase 4.5a 刀 3：整輪一支生成模型都沒打（forced `read_only`）。 */
     const noModelCalled = () =>
       chatModelCalls.haiku + chatModelCalls.deepseek === 0;
@@ -6406,6 +6867,11 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+            // 這一場的關係列是別位角色的：逐字稿裡她的話可能是別位角色說的，這一輪不認
+            // 「她自己講過的話」（沒有多的那一行、不做送出前檢查）。
+            ...(selfConsistencyOn && threadProfileMismatch
+              ? { ownWordsOff: true }
+              : {}),
             ...(heatScoringOn ? { heatScoring: true, sessionTurns } : {}),
             ...(heatFeelingOn
               ? {
@@ -6461,10 +6927,20 @@ export function createPracticeChatHandler(
               : {}),
             ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
             ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+            // 這一場的關係列是別位角色的：逐字稿裡她的話可能是別位角色說的，這一輪不認
+            // 「她自己講過的話」（沒有多的那一行、不做送出前檢查）。
+            ...(selfConsistencyOn && threadProfileMismatch
+              ? { ownWordsOff: true }
+              : {}),
           },
       );
       responsePlan = chatPromptBundle.responsePlan;
       heatStage = chatPromptBundle.heatStage;
+      // PRACTICE_SELF_CONSISTENCY：bundle 只在開關生效時帶 `ownWords`（關著是 undefined，
+      // 下面每一處都走不到）。逐字稿兩邊說過的話只在 bundle 裡組一次，這裡直接用。
+      const ownWordsNow = chatPromptBundle.ownWords ?? null;
+      ownWordsLine = ownWordsNow?.line ?? null;
+      selfConsistencySkipped = chatPromptBundle.selfConsistencySkipped ?? null;
       // conversation-agency-v1（Codex P1）：獨立於 responsePlan，replyStyle 關閉
       // 或角色沒有 mapping 時一樣有值。
       agencyDecision = chatPromptBundle.agencyDecision;
@@ -6508,13 +6984,67 @@ export function createPracticeChatHandler(
         !!claudeApiKey && !!deps.callClaude;
       // Phase 4.6 刀 2：重試那一發把改寫指令接在 bundle 後面當一則 user 訊息
       // （DeepSeek／Claude 兩條路徑同一份）；沒注入時就是 bundle 本身。
+      //
+      // PRACTICE_SELF_CONSISTENCY 送出前檢查命中時，重寫那一發也是同一個做法，帶的是
+      // 固定的 `OWN_WORDS_REWRITE_INSTRUCTION`。兩種改寫不會同時出現：備份只在第一發
+      // 通過 check_out 檢查之後才留。
       const messagesForAttempt = () =>
         checkOutRewrite
           ? [
             ...chatPromptBundle.messages,
             { role: "user" as const, content: checkOutRewrite },
           ]
+          : selfDisownBackup
+          ? [
+            ...chatPromptBundle.messages,
+            { role: "user" as const, content: OWN_WORDS_REWRITE_INSTRUCTION },
+          ]
           : chatPromptBundle.messages;
+      // ── PRACTICE_SELF_CONSISTENCY 送出前檢查（規格第 3 項）──────────────────
+      // 她這一則通過**所有**既有守門與後處理之後，再看一眼：是不是把自己講過的詞說成
+      // 他講的，或否認自己講過（`partnerDisownedOwnWords`）。命中就用既有的第二次機會
+      // 重寫一次；整輪生成模型最多還是兩發，不會有第三發。
+      //
+      // 第一發那一句已經過了所有守門，留著當備份。重寫那一發逾時、出錯、空白、被任何
+      // 既有守門擋下、又命中，或剩餘時間不夠再打一發，都送第一發——狀態碼、落帳、扣點
+      // 跟沒有這道檢查時完全一樣（落帳的 RPC 在整個生成迴圈之後才發，參數裡沒有回覆
+      // 文字）。這道檢查只會讓「她賴掉自己的話」那一句多等一發，不會把 200 變成別的。
+      //
+      // 期限：聊天路徑沒有整個請求的總期限，只有單發上限 `DEEPSEEK_TIMEOUT_MS` 和最多
+      // `CHAT_GENERATION_ATTEMPTS` 發；App 的逾時就是照「單發上限 × 發數」估的
+      // （`kPracticeSendMessageTimeout`）。重寫那一發守同一個總量：從生成迴圈開始算
+      // `CHAT_GENERATION_ATTEMPTS × DEEPSEEK_TIMEOUT_MS`，剩不到 `MIN_ATTEMPT_BUDGET_MS`
+      // 就不打；要打的話逾時是「單發上限」與「剩餘時間減 `DEADLINE_SAFETY_MARGIN_MS`」
+      // 取小（後兩個常數跟提示、拆解卡的單發引擎共用，`single_shot.ts`）。
+      // 開關關著時不讀時鐘。
+      const chatGenerationDeadlineAtMs = ownWordsNow
+        ? monotonicNow() + CHAT_GENERATION_ATTEMPTS * DEEPSEEK_TIMEOUT_MS
+        : 0;
+      /** 第一發那一句與它當時的旁路狀態；有值＝現在這一發是重寫。 */
+      let selfDisownBackup: {
+        reply: string;
+        chatModelUsed: PracticeChatModel;
+        stageDirectionRepairs: number;
+        shapeTruncatedBubbles: number;
+        readOnlyAllowedThisTurn: boolean;
+        /** 重寫那一發的逾時。 */
+        timeoutMs: number;
+      } | null = null;
+      /** 送第一發那一句：把它當時的旁路狀態一起還原，telemetry 講的才是送出去的那一句。 */
+      const serveSelfDisownBackup = (
+        outcome: NonNullable<typeof selfDisownOutcome>,
+      ) => {
+        const backup = selfDisownBackup!;
+        reply = backup.reply;
+        chatModelUsed = backup.chatModelUsed;
+        stageDirectionRepairs = backup.stageDirectionRepairs;
+        shapeTruncatedBubbles = backup.shapeTruncatedBubbles;
+        readOnlyAllowedThisTurn = backup.readOnlyAllowedThisTurn;
+        selfDisownOutcome = outcome;
+      };
+      /** 這一發的逾時：平常是單發上限；重寫那一發照剩餘時間夾。 */
+      const attemptTimeoutMs = () =>
+        selfDisownBackup ? selfDisownBackup.timeoutMs : DEEPSEEK_TIMEOUT_MS;
       const generateWithDeepSeek = () => {
         chatModelCalls.deepseek++;
         return deps.callDeepSeek({
@@ -6522,7 +7052,7 @@ export function createPracticeChatHandler(
           messages: messagesForAttempt(),
           maxTokens: CHAT_MAX_TOKENS,
           temperature: CHAT_TEMPERATURE,
-          timeoutMs: DEEPSEEK_TIMEOUT_MS,
+          timeoutMs: attemptTimeoutMs(),
         });
       };
       let lastError: unknown;
@@ -6551,7 +7081,7 @@ export function createPracticeChatHandler(
                 messages: messagesForAttempt(),
                 maxTokens: CHAT_MAX_TOKENS,
                 temperature: CHAT_TEMPERATURE,
-                timeoutMs: DEEPSEEK_TIMEOUT_MS,
+                timeoutMs: attemptTimeoutMs(),
                 onUsage: addChatModelUsage,
                 // Phase 4.5b 刀 B：system 的穩定前綴（人設／規則）另外掛一個
                 // cache block。整段掛 cache 而每輪夾著當輪 plan／溫度／記憶時，
@@ -6560,6 +7090,9 @@ export function createPracticeChatHandler(
               });
               chatModelUsed = "haiku";
             } catch (e) {
+              // PRACTICE_SELF_CONSISTENCY：重寫那一發失敗就送第一發，不退回 DeepSeek
+              // 再打一發（那會是這一輪的第三發）。
+              if (selfDisownBackup) throw e;
               // 逾時／4xx／5xx／解析失敗都退回 DeepSeek 同一輪重生，之後這一輪
               // 不再打 Claude（避免第二 attempt 又付一次同樣的失敗）。已經成功
               // 拿到過的 usage **不清掉**（那些 token 真的付了）。
@@ -6723,11 +7256,76 @@ export function createPracticeChatHandler(
               );
               throw new Error("chat_agency_check_out_shape");
             }
+            // PRACTICE_SELF_CONSISTENCY：重寫那一發形狀不合格就送第一發（第一發過了這道
+            // 檢查才會有備份）。走下面 catch 的備份分支。
+            if (selfDisownBackup) {
+              throw new Error("chat_agency_check_out_shape");
+            }
             checkOutStructuralFailed = true;
+          }
+          // PRACTICE_SELF_CONSISTENCY 送出前檢查：跟上面的結構後檢查同一個位置，看的就是
+          // 真的要送出去的那串字。server 自己送的固定字串（已讀、已封鎖）不看。
+          if (ownWordsNow && !offenseBlockedTurn && !readOnlyTurn) {
+            const disowned = partnerDisownedOwnWords(
+              candidate,
+              ownWordsNow.history,
+            );
+            if (selfDisownBackup) {
+              // 這一發是重寫。又命中就送第一發；乾淨就送這一發。
+              if (disowned) {
+                serveSelfDisownBackup("kept_first_still_disowned");
+              } else {
+                reply = candidate;
+                selfDisownOutcome = "rewritten";
+              }
+              break;
+            }
+            if (disowned) {
+              if (attempt >= CHAT_GENERATION_ATTEMPTS) {
+                // 第一發被既有守門丟掉了，這已經是第二發：不再打，照送並留紀錄。
+                selfDisownOutcome = "kept_first_no_attempt";
+              } else {
+                const remainingMs = chatGenerationDeadlineAtMs - monotonicNow();
+                if (
+                  chatPromptChars(chatPromptBundle.messages) +
+                      OWN_WORDS_REWRITE_INSTRUCTION.length >
+                    CHAT_PROMPT_MAX_CHARS
+                ) {
+                  // 重寫那一發（原指令＋固定的重寫指令）會超過指令上限：不重寫、照送。
+                  selfDisownOutcome = "kept_first_prompt_budget";
+                } else if (remainingMs >= MIN_ATTEMPT_BUDGET_MS) {
+                  selfDisownBackup = {
+                    reply: candidate,
+                    chatModelUsed,
+                    stageDirectionRepairs,
+                    shapeTruncatedBubbles,
+                    readOnlyAllowedThisTurn,
+                    timeoutMs: Math.min(
+                      DEEPSEEK_TIMEOUT_MS,
+                      remainingMs - DEADLINE_SAFETY_MARGIN_MS,
+                    ),
+                  };
+                  continue;
+                } else {
+                  selfDisownOutcome = "kept_first_no_time";
+                }
+              }
+            }
           }
           reply = candidate;
           break;
         } catch (e) {
+          // PRACTICE_SELF_CONSISTENCY：重寫那一發失敗（逾時、出錯、空白、被既有守門擋下）
+          // ＝送第一發那一句，這一輪照常 200。不寫 `lastError`：這不是整輪失敗。
+          if (selfDisownBackup) {
+            logWarn("practice_chat_self_disown_rewrite_failed", {
+              user: summarizeUser(user.id),
+              attempt,
+              error: getErrorMessage(e),
+            });
+            serveSelfDisownBackup("kept_first_rewrite_failed");
+            break;
+          }
           lastError = e;
           logWarn("practice_chat_chat_generation_attempt_failed", {
             user: summarizeUser(user.id),
@@ -6875,6 +7473,7 @@ export function createPracticeChatHandler(
           // PR #88 D：她只回已讀、或冒犯階梯冷回的那一輪不加分。
           agencyReadOnly: readOnlyTurnServed,
           agencyOffenseCold: offenseTurn?.stage === "cold",
+          ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           // Phase 3.5：跟 chat prompt 同一份記憶／貼文餵分類器（旗標 off 不用）。
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
@@ -7091,6 +7690,7 @@ export function createPracticeChatHandler(
           memorySummary: promptMemorySummary,
           herRecentMoments: classifierHerMoments,
           herCircleFootprintLines: classifierFootprintLines,
+          ...(selfConsistencyOn ? { selfConsistency: true } : {}),
           // Phase 5 WP6：旗標開著時精簡分類器多問一個 boundary（standard 也
           // 要有階梯的分類器補記來源）；未設時 prompt 與 schema 逐位元組不變。
           offenseLadder: offenseLadderOn,
@@ -7236,8 +7836,22 @@ export function createPracticeChatHandler(
       // PRACTICE_PHOTO_MEMORY_FIX 生效才有這個 key（未設／agency 沒開時整個 key
       // 不存在，flag-off golden 一個位元都不動）。
       ...(photoMemoryFixOn ? { photoMemoryFix: true } : {}),
-      // PRACTICE_SELF_CONSISTENCY 生效（agency on）才有這個 key。
-      ...(selfConsistencyOn ? { selfConsistency: true } : {}),
+      // PRACTICE_SELF_CONSISTENCY 生效（agency on）才有這幾個 key。
+      // `selfConsistencyPolicy`：這支開關底下的指令版本（`PRACTICE_PROMPT_POLICY_VERSION`
+      // 是無條件常數，升了開關關著的 telemetry 也會變，所以版本記在這裡）。
+      // `ownWordsLine`：本輪計畫多了哪一行；`selfDisown`：送出前檢查命中後的結果。
+      // 只有 enum，沒有文字；沒發生就沒有那個 key。
+      ...(selfConsistencyOn
+        ? {
+          selfConsistency: true,
+          // 指令超過上限而改用沒生效時那一份的那一輪：不記指令版本，另記原因。
+          ...(selfConsistencySkipped
+            ? { selfConsistencySkipped }
+            : { selfConsistencyPolicy: SELF_CONSISTENCY_POLICY_VERSION }),
+          ...(ownWordsLine ? { ownWordsLine } : {}),
+          ...(selfDisownOutcome ? { selfDisown: selfDisownOutcome } : {}),
+        }
+        : {}),
       // PRACTICE_PARTNER_INVITE_CONSISTENCY 生效（新手、agency on）才有這個 key。
       ...(partnerInviteConsistencyOn ? { partnerInviteConsistency: true } : {}),
       // PRACTICE_HEAT_SCORING 生效（有分數的模式）才有這個 key。

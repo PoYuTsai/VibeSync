@@ -77,8 +77,10 @@ export class SingleShotExhaustedError extends Error {
   }
 }
 
-const DEADLINE_SAFETY_MARGIN_MS = 1_000;
-const MIN_ATTEMPT_BUDGET_MS = 3_000;
+/** 單發逾時要比剩餘時間少留多少（回傳與落帳的緩衝）。聊天的重寫那一發也用這一個。 */
+export const DEADLINE_SAFETY_MARGIN_MS = 1_000;
+/** 剩不到這麼多就不再打一發。聊天的重寫那一發也用這一個。 */
+export const MIN_ATTEMPT_BUDGET_MS = 3_000;
 
 /**
  * 叫模型之前，還能再等選配的資料（例如生活圈私訊引用）多久（PR-9b 主審第 1 輪 P2）：

@@ -121,6 +121,13 @@
 #   別的請求、跟 PRACTICE_SCORE_PREMISE_GATE 開著關著一起跑。這張改到 game_state.ts，所以它原有的測試
 #   （game_state_test.ts）一起進清單；評測工具多的兩個選項由
 #   tools/practice-difficulty-bakeoff/bakeoff_test.ts 守（假的模型，不連網）。
+# - 練習室升溫改版 PR 6 的另一張「小失誤補得快」（同一個開關；要先套 20261231120000_practice_heat_refill.sql）：
+#   practice-chat/heat_refill_test.ts 守規則本身——規格的例子（70 度 −4、+4、+1）、最多記 8、0 分與不計分的
+#   那一句不動、越界與貶低不記；heat_refill_handler_test.ts 從 handler 一輪接一輪跑——兩個請求同時進來、
+#   同一則重送、寫入成敗不明就不再寫、函式不存在才走舊的、讀寫永遠不回來也在期限內回 200、同一場換角色
+#   不帶、每一場從 0 開始；
+#   heat_refill_unapplied_golden_test.ts 守「計分開著、migration 還沒套」四面逐位元組等於基準（只多一次
+#   讀不到的待補）。資料庫那一支的 PGlite 版（heat_refill_migration_postgres_test.ts）在 CI 的 Postgres 步驟跑。
 # - 練習室升溫改版 PR 4（PRACTICE_HEAT_RESPONSE，預設關）：practice-chat/heat_response_test.ts 守規則本身——
 #   三種難度的溫度階、骰子表、0 到 100 度她讀到的好感、升溫紀錄怎麼寫與讀回、認字遇到一長串重複的字不會
 #   卡住；heat_response_plan_test.ts 守接進她這一輪指令的部分——100 位角色則數不變、「都成立才擲」逐項、
@@ -152,6 +159,11 @@
 #   拆解卡看帳本的模式，以及模型回來以後只差允許的那幾樣（每一筆 RPC 含存檔、發數、狀態碼跟關著相同；
 #   沒送新欄位的請求提示不過濾、拆解卡不過濾，回應跟關著逐位元組相同；只給一句方向的那一顆不扣聊天額度）——提示七條路、拆解卡九種模式
 #   組合、扣點矩陣、換角色、主審各輪抓到的案例（含期限邊界：她最後一則 500 個「傳」）都在裡面。
+# - 提示：App 一定拒收的那一份不扣點（不掛開關）：practice-chat/hint_app_contract_test.ts 守「App 收不收得下」那支
+#   純函式——空白的定義是 JS trim() 與 Dart trim() 兩個集合的聯集（多的那一個是 U+0085）、每一個拒收條件，
+#   以及樣本檔 test/fixtures/practice_hint_app_contract.json 就是它算的（Flutter 那一支拿同一份樣本跑 App
+#   真正的解析）；hint_app_unreadable_handler_test.ts 從 handler 進，守要扣點的那兩刻（現寫落帳前、
+#   領走結算前）：App 拒收又會扣點的不落帳、不扣點；選哪一發、預先寫存什麼、不扣點的路都照舊。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -261,6 +273,9 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_rules_handler_test.ts \
   supabase/functions/practice-chat/heat_pace_test.ts \
   supabase/functions/practice-chat/heat_pace_handler_test.ts \
+  supabase/functions/practice-chat/heat_refill_test.ts \
+  supabase/functions/practice-chat/heat_refill_handler_test.ts \
+  supabase/functions/practice-chat/heat_refill_unapplied_golden_test.ts \
   supabase/functions/practice-chat/heat_response_test.ts \
   supabase/functions/practice-chat/heat_response_plan_test.ts \
   supabase/functions/practice-chat/heat_response_handler_test.ts \
@@ -274,11 +289,17 @@ deno test --allow-env --allow-read \
   supabase/functions/practice-chat/heat_coach_test.ts \
   supabase/functions/practice-chat/heat_coach_handler_test.ts \
   supabase/functions/practice-chat/invite_hold_serving_test.ts \
+  supabase/functions/practice-chat/hint_app_contract_test.ts \
+  supabase/functions/practice-chat/hint_app_unreadable_handler_test.ts \
   supabase/functions/practice-chat/game_state_test.ts \
   supabase/functions/practice-chat/temperature_test.ts \
   supabase/functions/practice-chat/learning_state_test.ts \
   supabase/functions/practice-chat/score_premise_test.ts \
   supabase/functions/practice-chat/self_consistency_test.ts \
+  supabase/functions/practice-chat/own_words_test.ts \
+  supabase/functions/practice-chat/self_consistency_own_words_test.ts \
+  supabase/functions/practice-chat/self_consistency_rewrite_handler_test.ts \
+  supabase/functions/practice-chat/self_consistency_prompt_limit_baseline_test.ts \
   supabase/functions/delete-account/cleanup_alert_test.ts \
   tools/gen-moment-stock-images/stock_assets_test.ts \
   tools/practice-agency-eval/cache_probe_test.ts \

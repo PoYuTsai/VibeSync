@@ -16,6 +16,7 @@ import {
   makeFake,
   makeRequest,
 } from "./handler_test_fake.ts";
+import { GIRL_PROFILES, workplaceFor } from "./practice_persona.ts";
 import { STYLE_BY_PROFILE_ID } from "./reply_style.ts";
 import { TEST_EMAILS } from "../_shared/quota.ts";
 import {
@@ -374,8 +375,27 @@ Deno.test("handler：送給模型的指令——開關關著塞舊題目，開�
   const onFocus = focusIn(on.chatPrompt);
   assert(offFocus !== null && oldFocuses.has(offFocus), String(offFocus));
   assert(onFocus !== null && newFocuses.has(onFocus), String(onFocus));
-  // 除了題目那幾個字，兩份指令逐字相同。
-  assertEquals(on.chatPrompt.replace(onFocus, offFocus), off.chatPrompt);
+  // 除了題目那幾個字、和第 2 刀平常就在的三小處（總則多一句、她工作的地方一句、身份
+  // 那一行少掉跟鐵則重複的半句），兩份指令逐字相同。
+  const girl = GIRL_PROFILES.find((g) =>
+    on.chatPrompt.includes(`${g.professionPrompt}你${workplaceFor(g)}。`)
+  )!;
+  const identityRepeat = "：被問到或情境自然才補，要具體，興趣不必剛好跟他一樣";
+  assert(off.chatPrompt.includes(identityRepeat));
+  assertEquals(
+    on.chatPrompt
+      .replace(onFocus, offFocus)
+      .replace("自己講過的都算自己講的，講錯的也算。", "")
+      .replace(
+        `${girl.professionPrompt}你${workplaceFor(girl)}。`,
+        girl.professionPrompt,
+      )
+      .replace(
+        "補自己的細節照鐵則的摩擦原則。",
+        `補自己的細節照鐵則的摩擦原則${identityRepeat}。`,
+      ),
+    off.chatPrompt,
+  );
 
   // 她上一則沒有問號、但確實在問他：關著照塞，開著不塞。
   const asked = [
