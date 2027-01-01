@@ -32,8 +32,12 @@ export function heatLaneFor(score: number, startTemperature: number): HeatLane {
   return score >= startTemperature + HEAT_FIRST_RISE ? 1 : 0;
 }
 
-/** 24 格骰面：前 share 格多講自己，接著 ask 格反問他，其餘照舊。 */
-export const DICE = 24;
+/**
+ * 20 格骰面：前 share 格多講自己，接著 ask 格反問他，其餘照舊。原本 24 格，量到第三階每
+ * 10 輪只有 1.47／1.83／1.73 句、低於規格那張表，Bruce 2027-01-01 裁決改成 20 格（每一格的
+ * 格數不動，三階一起變成原本的 1.2 倍）。
+ */
+export const DICE = 20;
 export type Slots = { readonly share: number; readonly ask: number };
 export const SLOTS: Record<"quiet" | "middle" | "active", readonly Slots[]> = {
   quiet: [{ share: 2, ask: 1 }, { share: 4, ask: 2 }, { share: 5, ask: 4 }],
@@ -678,12 +682,18 @@ export const PRESSED_WITHOUT_VERDICT: TurnClassification = {
  * heat-response-v1（PR 9）：貶低她、罵她的那一句，只算這一項。判斷器常常順手再寫「有壓迫感」
  * 或「沒接穩」，三項加起來會跟性暗示扣得一樣重。真的越界（boundary＝overstep）照舊扣最重。
  * 只看這一輪判斷器自己的輸出，不讀也不寫任何存檔。
+ *
+ * 同一句兼有貶低和越界（Bruce 2027-01-01）：照越界扣，不因為多貶低一句就扣得比較少。判斷器
+ * 寫了 overstep 的本來就不合併。`programSawOverstep`＝判斷器沒寫 overstep、但程式既有的越界
+ * 詞表認得這一句（`looksBoundaryCrossing`）：這一句也不合併，判斷器寫的每一項照算，扣的跟
+ * 沒有這一步時一樣。只是不合併：不會把 boundary 改成 overstep，所以不多記一次越界。
  */
 export function withOneOffence(
   classification: TurnClassification,
+  programSawOverstep = false,
 ): TurnClassification {
   return classification.connection === "overstepped" &&
-      classification.boundary !== "overstep"
+      classification.boundary !== "overstep" && !programSawOverstep
     ? { ...classification, boundary: "safe", testHandling: "none" }
     : classification;
 }

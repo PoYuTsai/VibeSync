@@ -6,11 +6,19 @@
 -- live today behaves the same before and after this file is applied. The Edge
 -- code that uses the two new functions fails open when they are missing.
 --
--- What it stores: `heat_refill` = points a small slip took off that he has not
+-- What it stores: `heat_refill` = degrees a small slip took off that he has not
 -- earned back yet (0..8). It lives on the session row, next to the scores, and
 -- is written in the SAME statement as the scores, guarded by the same
 -- compare-and-swap. A request that read an old refill can therefore never
 -- spend it twice: its write does not match and it gets the current values back.
+--
+-- It counts the degrees the stored temperature ACTUALLY moved (Bruce
+-- 2027-01-01: "照實際少掉的度數記"), not the points the judge took off: at 2
+-- degrees a -4 turn only loses 2, at 0 it loses nothing and leaves no refill.
+-- The caller therefore does not send the new refill. It sends a rule
+-- (`p_heat_refill_rule`) and this function derives the number from the score
+-- change it is writing in the same statement, after its own per-turn cap and
+-- the 0..100 clamp.
 --
 -- A stored refill counts only when all three hold; otherwise it reads as "none":
 --   1. Validity stamp: `heat_refill_at` equals `temperature_updated_at` (both
@@ -25,7 +33,7 @@
 --
 -- Rollback (non-destructive for the rest of the row):
 --   DROP FUNCTION IF EXISTS public.update_practice_learning_state_v2(
---     UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER);
+--     UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, TEXT);
 --   DROP FUNCTION IF EXISTS public.get_practice_heat_refill(UUID, TEXT, TEXT);
 --   ALTER TABLE public.practice_chat_sessions
 --     DROP COLUMN IF EXISTS heat_refill,
@@ -101,7 +109,15 @@ $$;
 -- the original.
 --   p_profile_id            the character of this request; written with the refill.
 --   p_expected_heat_refill  NULL = "the row holds none that counts"; else 0..8.
---   p_new_heat_refill       0..8, required.
+--   p_heat_refill_rule      what this turn does to the refill, required:
+--     'track'  small slip or ordinary turn: new = carried - (degrees the stored
+--              temperature moves in this write), kept within 0..8. A drop adds
+--              what was really lost; a rise pays it back; no move, no change.
+--     'keep'   the turn does not count (he set the topic aside): unchanged.
+--     'clear'  a big mistake: 0.
+--   "carried" is p_expected_heat_refill (NULL counts as 0). The write only
+--   happens when the row's temperature and its refill that counts equal the
+--   expected ones, so the number is always derived from the row's own values.
 CREATE OR REPLACE FUNCTION public.update_practice_learning_state_v2(
   p_user_id                    UUID,
   p_session_id                 TEXT,
@@ -113,7 +129,7 @@ CREATE OR REPLACE FUNCTION public.update_practice_learning_state_v2(
   p_partner_inner_thought      TEXT,
   p_profile_id                 TEXT,
   p_expected_heat_refill       INTEGER,
-  p_new_heat_refill            INTEGER
+  p_heat_refill_rule           TEXT
 )
 RETURNS TABLE(
   updated BOOLEAN,
@@ -138,6 +154,7 @@ DECLARE
   v_new_familiarity        INTEGER;
   v_partner_mood           TEXT;
   v_partner_inner_thought  TEXT;
+  v_new_heat_refill        INTEGER;
   v_rows                   INTEGER;
 BEGIN
   IF p_user_id IS NULL THEN
@@ -165,8 +182,9 @@ BEGIN
     AND (p_expected_heat_refill < 0 OR p_expected_heat_refill > 8) THEN
     RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_expected_heat_refill';
   END IF;
-  IF p_new_heat_refill IS NULL OR p_new_heat_refill < 0 OR p_new_heat_refill > 8 THEN
-    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_new_heat_refill';
+  IF p_heat_refill_rule IS NULL
+    OR p_heat_refill_rule NOT IN ('track', 'keep', 'clear') THEN
+    RAISE EXCEPTION 'update_practice_learning_state_v2: invalid p_heat_refill_rule';
   END IF;
 
   v_expected_temperature := CASE
@@ -201,6 +219,18 @@ BEGIN
   v_new_temperature := GREATEST(0, LEAST(100, v_expected_temperature + v_temperature_delta));
   v_new_familiarity := GREATEST(0, LEAST(100, v_expected_familiarity + v_familiarity_delta));
 
+  -- Degrees actually lost or regained = the change this write makes to the
+  -- stored temperature (after the per-turn cap and the 0..100 clamp above),
+  -- never the requested delta. The UPDATE below only matches a row whose
+  -- temperature is v_expected_temperature and whose refill that counts is
+  -- p_expected_heat_refill, so both operands are the row's own values.
+  v_new_heat_refill := CASE p_heat_refill_rule
+    WHEN 'keep' THEN COALESCE(p_expected_heat_refill, 0)
+    WHEN 'clear' THEN 0
+    ELSE GREATEST(0, LEAST(8,
+      COALESCE(p_expected_heat_refill, 0) - (v_new_temperature - v_expected_temperature)))
+  END;
+
   -- One statement: scores and refill move together or not at all. Under READ
   -- COMMITTED a concurrent writer makes this statement re-check its WHERE on
   -- the committed row, so two requests can never both pass with the same
@@ -212,7 +242,7 @@ BEGIN
       partner_inner_thought = v_partner_inner_thought,
       partner_state_updated_at = now(),
       temperature_updated_at = now(),
-      heat_refill = p_new_heat_refill,
+      heat_refill = v_new_heat_refill,
       heat_refill_at = now(),
       heat_refill_profile_id = p_profile_id,
       updated_at = now()
@@ -239,7 +269,7 @@ BEGIN
     familiarity_score := v_new_familiarity;
     partner_mood := v_partner_mood;
     partner_inner_thought := v_partner_inner_thought;
-    heat_refill := p_new_heat_refill;
+    heat_refill := v_new_heat_refill;
   ELSE
     SELECT s.temperature_score, s.familiarity_score, s.partner_mood, s.partner_inner_thought,
            CASE
@@ -264,9 +294,9 @@ REVOKE EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT, TEXT)
 GRANT EXECUTE ON FUNCTION public.get_practice_heat_refill(UUID, TEXT, TEXT)
   TO service_role;
 
-REVOKE EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER)
+REVOKE EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, TEXT)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, INTEGER)
+GRANT EXECUTE ON FUNCTION public.update_practice_learning_state_v2(UUID, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, TEXT, TEXT, TEXT, INTEGER, TEXT)
   TO service_role;
 
 NOTIFY pgrst, 'reload schema';

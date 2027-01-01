@@ -3788,7 +3788,12 @@ function heatProbeCases(): (EquivalenceCase & {
           // 那一列、本來就不計分（分數怎麼變在 `heat_probe_handler_test.ts` 守），會變的只有
           // PR 5 那幾格「還在意」。
           changes: mode === "standard" ? [] : ["messages", "rpc", "telemetry"],
-          reminded: scenario.reminded && mode !== "standard" && styleOn,
+          // Game 那一案不算：骰面從 24 格改成 20 格（Bruce 2027-01-01）之後，這一句在 Game
+          // 70 度會擲中「好感多說一句」，擲中的那一輪不開探他的視窗，所以也沒有提醒。新手那一案
+          // 照舊有；Game 的提醒在 `heat_probe_handler_test.ts` 用沒擲中的句子守。這一案的
+          // 句子不換：換了要在基準 commit 上重印 golden，而要守的「關著逐位元組等於基準」
+          // 跟骰面無關。
+          reminded: scenario.reminded && mode === "beginner" && styleOn,
         });
       }
     }

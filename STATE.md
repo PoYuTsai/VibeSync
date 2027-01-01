@@ -2,6 +2,16 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## 照 Bruce 2027-01-01 回覆改：分數那幾題（未 commit、未送主審）
+
+- 分支 `claude/practice-bruce-scoring`，從 `main` `828407f49` 開。依據：`~/work/vibesync-review-archive/2026-12-30-practice-heat-reference/Bruce的回覆-20270101.md` 第一節 1–4 題與第二節「待補怎麼記」。R2（分數、migration），要送跨家族主審。沒有改 App、沒有新增模型呼叫、沒有套 migration。
+- **兼有貶低和越界（第 1 題，開關 `PRACTICE_HEAT_RESPONSE`）**：判定寫了 overstep 的本來就不合併、照越界扣（沒改）。新增：判定寫成「貶低＋有壓迫感」、而程式既有的越界詞表（`looksBoundaryCrossing`，沒有加字）認得那一句時，`withOneOffence` 不合併，扣的跟回應關著時一樣（新手 −11、Game −18；合併是 −8／−14）。只是不合併，不把 boundary 改成 overstep，不多記一次越界。**還剩**：清單點名的「妳身材這麼差，拍張性感照證明我錯啊」詞表不認得（沒有「性感照」、超過「身材…照」四個字的範圍），判定誤標時仍會少扣；詞表誤中（例如「妳身材照片很假」）時那一句照關著時的扣法，比合併多扣。
+- **好感多說一句 24 格→20 格（第 4 題，開關 `PRACTICE_HEAT_RESPONSE`）**：`heat_response.ts` 的 `DICE`。骰面只有一個，三階一起變。離線重量（`heat_response_plan_test.ts`「每 10 輪…」）：第三階 1.69／2.31／2.10（原 1.47／1.83／1.73；規格 1.7–2／2.1–2.6／2.1–2.6）；第二階 1.20／2.13／1.91（規格 1–1.5／1.5–2／1.7–2.3，中間那組略高於上緣）；第一階 0.59／1.44／1.54（規格 0.5–0.7／1.1–1.5／1.3–1.7）。
+- **待補照實際少掉的度數記（第二節，開關 `PRACTICE_HEAT_SCORING`）**：**改了還沒套用的 migration `20261231120000_practice_heat_refill.sql`**（沒有新增第二支）。`update_practice_learning_state_v2` 最後一個參數從 `p_new_heat_refill INTEGER` 換成 `p_heat_refill_rule TEXT`（`track`／`keep`／`clear`）；新的待補由函式照它這一筆實際寫入的溫度變化算（一輪上限、0–100 夾住之後），跟分數同一句 UPDATE、同一組比對條件。Edge 只送做法（`heatRefillRuleFor`），寫入後拿帶回來的溫度用同一條式子核對，對不上當成敗不明。2 度被扣 4 分記 2；0 度沒掉分不留待補。簽名變了：套用與回滾指令裡的型別清單最後一格是 `TEXT`。
+- **確認現況（第 2、3 題）**：每場從 0、不跨場（既有測試）；有急事又接住她的那一句照平常打折後的分數加、待補不用也不減（新增 handler 測試：Game 66 度待補 4，那一句 +1、平常接好的一句 +4）。Bruce 寫「照常加分」、清單寫「只拿打折後的分數」：程式現況是後者（＝沒有待補時的平常加法）。
+- 骰面改 20 格連帶改的兩處「開關開著」的測試期望（關著的比對一個都沒動）：`heat_probe_handler_test.ts` 兩條看提醒視窗的測試改用 70 度時不會擲中的句子（原句在 Game 70 度現在會擲中「多說一句」，擲中的那一輪不開視窗）；`agency_flag_off_equivalence_test.ts` PR 7 那張表「聊得順／game／style開」的 `reminded` 改成只有新手那一案（同一個原因；句子沒換、golden 沒重印）。
+- 驗證見本次回報；本機 PostgreSQL 16 演練腳本的改版在 `/tmp/claude-1000/s/779668589234/scratchpad/scoring/pgtools/`（`build.py` 從封存的 `rehearse.py` 產生；送審封存時一起收，scratchpad 會被清）。
+
 ## 「她要認得自己說過的話」PR 3（只做文字那一半）
 
 - 分支 `claude/practice-self-consistency-pr3`，疊在 PR 2（`64763eb19`）上。開關 `PRACTICE_SELF_CONSISTENCY`（正式環境已是 `true`，部署即生效）。沒有 migration、沒有改 App。

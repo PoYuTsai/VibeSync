@@ -13,8 +13,10 @@ import {
   applyChallengeRewardGate,
   applyLearningClassification,
   applyScorePremiseGates,
+  clampTemperature,
   HEAT_REFILL_MAX,
   heatRefillFromStored,
+  heatRefillRuleFor,
   type LearningJudgement,
   nextHeatRefill,
   type TurnClassification,
@@ -97,6 +99,21 @@ const scored = (o: {
   );
 };
 
+/**
+ * 這一輪寫完之後的待補：照帳本的算法，溫度從 `heat` 加上這一輪的分數、夾在 0 到 100，實際動了
+ * 幾度就是 `moved`。`heat` 省略＝50 度（離兩頭都遠，實際動的就是判定的分數）。
+ */
+const refillAfter = (
+  previous: number,
+  judgement: Pick<LearningJudgement, "delta" | "classification">,
+  heat = 50,
+) =>
+  nextHeatRefill(
+    previous,
+    heatRefillRuleFor(judgement.classification),
+    clampTemperature(heat + judgement.delta) - heat,
+  );
+
 /** 連著說幾句：每一句用上一句留下來的待補，回每一句之後的 [溫度, 這句加減, 待補]。 */
 const play = (
   mode: Mode,
@@ -107,7 +124,8 @@ const play = (
   let heat = start;
   return lines.map((judged) => {
     const judgement = scored({ mode, heat, judged, refill });
-    refill = nextHeatRefill(refill, judgement);
+    refill = refillAfter(refill, judgement, heat);
+    assertEquals(judgement.score, clampTemperature(heat + judgement.delta));
     heat = judgement.score;
     return [heat, judgement.delta, refill];
   });
@@ -184,27 +202,105 @@ Deno.test("加分時取「打折後」與「原本的分數、待補取小的」
   assert(lifted > 1000, String(lifted));
 });
 
-Deno.test("扣幾分記幾分、加幾分減幾分、0 分不動；最多記 8 分", () => {
+Deno.test("離 0 度和 100 度都遠時：扣幾分記幾分、加幾分減幾分、0 分不動；最多記 8 分", () => {
   const j = (delta: number, o: Partial<TurnClassification> = {}) => ({
     delta,
     classification: verdict(o),
   });
   const slip = { connection: "missed" } as const;
-  assertEquals(nextHeatRefill(0, j(-4, slip)), 4);
-  assertEquals(nextHeatRefill(4, j(-2, slip)), 6);
-  assertEquals(nextHeatRefill(6, j(-5, slip)), 8);
-  assertEquals(nextHeatRefill(8, j(-12, slip)), 8);
-  assertEquals(nextHeatRefill(0, j(-30, slip)), HEAT_REFILL_MAX);
-  assertEquals(nextHeatRefill(4, j(4)), 0);
-  assertEquals(nextHeatRefill(4, j(1)), 3);
-  assertEquals(nextHeatRefill(4, j(11)), 0);
-  assertEquals(nextHeatRefill(0, j(11)), 0);
-  assertEquals(nextHeatRefill(4, j(0)), 4);
-  assertEquals(nextHeatRefill(4, j(0, slip)), 4);
+  assertEquals(refillAfter(0, j(-4, slip)), 4);
+  assertEquals(refillAfter(4, j(-2, slip)), 6);
+  assertEquals(refillAfter(6, j(-5, slip)), 8);
+  assertEquals(refillAfter(8, j(-12, slip)), 8);
+  assertEquals(refillAfter(0, j(-30, slip)), HEAT_REFILL_MAX);
+  assertEquals(refillAfter(4, j(4)), 0);
+  assertEquals(refillAfter(4, j(1)), 3);
+  assertEquals(refillAfter(4, j(11)), 0);
+  assertEquals(refillAfter(0, j(11)), 0);
+  assertEquals(refillAfter(4, j(0)), 4);
+  assertEquals(refillAfter(4, j(0, slip)), 4);
   // 讀進來的數字不合法就當 0。
   for (const bad of [-1, 9, 2.5, Number.NaN]) {
-    assertEquals(nextHeatRefill(bad, j(-3, slip)), 3);
+    assertEquals(refillAfter(bad, j(-3, slip)), 3);
   }
+});
+
+// ── 照實際少掉的度數記（Bruce 2027-01-01 回覆第二節「待補怎麼記」、清單第 19 項最後一點）──
+Deno.test("照實際少掉的度數記：2 度被扣 4 分只少 2 度就記 2；0 度沒掉分不留待補；離下限夠遠才是扣幾分記幾分", () => {
+  const slip = { delta: -4, classification: verdict({ connection: "missed" }) };
+  assertEquals(
+    [0, 1, 2, 3, 4, 5, 50].map((heat) => refillAfter(0, slip, heat)),
+    [0, 1, 2, 3, 4, 4, 4],
+  );
+  // 原本就有待補：只加上真的少掉的那幾度，0 度時原樣不動。
+  assertEquals(
+    [0, 1, 2, 3, 4, 5, 50].map((heat) => refillAfter(3, slip, heat)),
+    [3, 4, 5, 6, 7, 7, 7],
+  );
+  // 每一個溫度、每一種扣分：記下來的就是溫度實際掉的度數（不超過 8），加上原本的。
+  for (let heat = 0; heat <= 100; heat++) {
+    for (let delta = -18; delta <= 0; delta++) {
+      const lost = heat - Math.max(0, heat + delta);
+      for (const carried of [0, 3, 8]) {
+        assertEquals(
+          refillAfter(carried, { ...slip, delta }, heat),
+          Math.min(HEAT_REFILL_MAX, carried + lost),
+          `${heat} ${delta} ${carried}`,
+        );
+      }
+    }
+  }
+  // 式子本身：只看做法和實際動了幾度，跟判定扣幾分無關。
+  assertEquals(nextHeatRefill(0, "track", -2), 2);
+  assertEquals(nextHeatRefill(0, "track", 0), 0);
+  assertEquals(nextHeatRefill(5, "track", 3), 2);
+  assertEquals(nextHeatRefill(5, "keep", -9), 5);
+  assertEquals(nextHeatRefill(5, "clear", -9), 0);
+  for (const bad of [-1, 9, 2.5, Number.NaN]) {
+    assertEquals(nextHeatRefill(bad, "keep", 0), 0);
+  }
+});
+
+Deno.test("照實際少掉的度數記：貼著 100 度時加分被上限夾住，待補只抵真的升上去的那幾度；補不會把溫度推過原本的", () => {
+  const good = { delta: 5, classification: verdict() };
+  // 98 度加 5 分只升 2 度。
+  assertEquals(refillAfter(6, good, 98), 4);
+  assertEquals(refillAfter(1, good, 98), 0);
+  assertEquals(refillAfter(6, good, 100), 6);
+  // 從算分那一頭進：2 度太急只掉到 0、記 2；接好的那一句最多拿待補補 2 度，之後照平常。
+  const [slip, back] = play("game", 2, [PUSHY, {}]);
+  assertEquals(slip, [0, -4, 2]);
+  assert(back[1] > 0);
+  assertEquals(back[2], Math.max(0, 2 - back[1]));
+  // 0 度太急：沒掉分、不留待補；下一句跟從來沒有待補時一樣。
+  const [flat, next] = play("game", 0, [PUSHY, {}]);
+  assertEquals(flat, [0, -4, 0]);
+  assertEquals(next[1], scored({ mode: "game", heat: 0 }).delta);
+});
+
+Deno.test("這一輪對待補的做法：不計分的那一句 keep；越界、貶低她、沒接穩、她真的不高興 clear；其餘 track", () => {
+  assertEquals(heatRefillRuleFor(verdict()), "track");
+  assertEquals(heatRefillRuleFor(verdict(PUSHY)), "track");
+  assertEquals(heatRefillRuleFor(verdict({ connection: "missed" })), "track");
+  assertEquals(
+    heatRefillRuleFor(verdict({ connection: "defensive" })),
+    "track",
+  );
+  for (
+    const big of [
+      { boundary: "overstep" },
+      { connection: "overstepped" },
+      { testHandling: "failed" },
+      { partnerMood: "annoyed", moodConfidence: 0.6 },
+    ] as Partial<TurnClassification>[]
+  ) {
+    assertEquals(heatRefillRuleFor(verdict(big)), "clear");
+    assertEquals(
+      heatRefillRuleFor(verdict({ ...big, setAside: true })),
+      "keep",
+    );
+  }
+  assertEquals(heatRefillRuleFor(verdict({ setAside: true })), "keep");
 });
 
 Deno.test("一路小失誤最多記 8：之後連著接好，只有前 8 分不打折", () => {
@@ -228,7 +324,7 @@ Deno.test("越界、貶低她、沒接穩她的試探、她真的不高興：一
   for (const judged of big) {
     for (const delta of [-18, -8, -4, 0, 3]) {
       assertEquals(
-        nextHeatRefill(5, { delta, classification: verdict(judged) }),
+        refillAfter(5, { delta, classification: verdict(judged) }),
         0,
         JSON.stringify(judged),
       );
@@ -244,7 +340,7 @@ Deno.test("越界、貶低她、沒接穩她的試探、她真的不高興：一
     ] as Partial<TurnClassification>[]
   ) {
     assertEquals(
-      nextHeatRefill(2, { delta: -3, classification: verdict(judged) }),
+      refillAfter(2, { delta: -3, classification: verdict(judged) }),
       5,
       JSON.stringify(judged),
     );
@@ -268,7 +364,7 @@ Deno.test("不計分的那一句（setAside）不動待補：判定順手寫她�
     ]
   ) {
     for (const delta of [-4, 0, 4]) {
-      assertEquals(nextHeatRefill(4, { delta, classification }), 4);
+      assertEquals(refillAfter(4, { delta, classification }), 4);
     }
   }
   // 有急事又接住她的那一句照常加（打折後的分數），不拿待補來補：不然待補不減，可以一補再補。
@@ -292,7 +388,7 @@ Deno.test("前提閘門把加分擋成 0 的那一輪：待補不動；擋掉一
     classification: verdict(judged),
   }).judgement;
   assertEquals(gated.delta, 0);
-  assertEquals(nextHeatRefill(4, gated), 4);
+  assertEquals(refillAfter(4, gated, 66), 4);
 });
 
 Deno.test("新手也一樣：60 度以上沒接住扣分，接好一句先補回來", () => {

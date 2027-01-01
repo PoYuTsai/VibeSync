@@ -2,7 +2,8 @@
 //
 // 從 handler 進，一個請求接一個請求跑，看回應的分數、打了哪幾支 RPC、帳本最後長什麼樣。
 // 帳本那一列用下面的 `Db` 當替身：兩支計分函式的比對規則照 migration 寫（分數和待補同一筆、
-// 都對得上才寫；待補綁著角色；舊函式一寫，待補就失效）。每一場從 0 開始，不跨場。真的資料庫行為由
+// 都對得上才寫；待補綁著角色；舊函式一寫，待補就失效；新的待補由資料庫照它實際寫入的溫度變化
+// 自己算，請求只帶做法 `p_heat_refill_rule`）。每一場從 0 開始，不跨場。真的資料庫行為由
 // `heat_refill_migration_postgres_test.ts` 守。規則本身（純函式）在 `heat_refill_test.ts`。
 import {
   assert,
@@ -156,7 +157,15 @@ class Db {
         session.familiarity === p.p_expected_familiarity_score &&
         (fn === OLD_WRITE ||
           this.valid(session, p.p_profile_id) === p.p_expected_heat_refill);
+      if (
+        fn === WRITE &&
+        !["track", "keep", "clear"].includes(p.p_heat_refill_rule)
+      ) {
+        return { error: "invalid p_heat_refill_rule", errorCode: "P0001" };
+      }
       if (matches) {
+        const before = session.temperature;
+        const carried = this.valid(session, p.p_profile_id) ?? 0;
         session.temperature = clamp(
           session.temperature + capped(p.p_temperature_delta),
         );
@@ -164,7 +173,14 @@ class Db {
           session.familiarity + capped(p.p_familiarity_delta),
         );
         // 舊函式不認得待補：它一寫，帳本上的待補就失效。
-        session.refill = fn === WRITE ? p.p_new_heat_refill : null;
+        // 新函式照帳本實際動了幾度算（下限 0、上限 100、一輪的加減上限都算在內）。
+        session.refill = fn !== WRITE
+          ? null
+          : p.p_heat_refill_rule === "keep"
+          ? carried
+          : p.p_heat_refill_rule === "clear"
+          ? 0
+          : Math.max(0, Math.min(8, carried - (session.temperature - before)));
         session.refillProfile = fn === WRITE ? p.p_profile_id : undefined;
       }
       return {
@@ -351,9 +367,17 @@ Deno.test("Game 70 度太急 −4 到 66，接好一句 +4 回到 70，再接好
     c.params.p_expected_temperature_score,
     c.params.p_temperature_delta,
     c.params.p_expected_heat_refill,
-    c.params.p_new_heat_refill,
+    c.params.p_heat_refill_rule,
   ]);
-  assertEquals(writes, [[70, -4, null, 4], [66, 4, 4, 0], [70, 1, 0, 0]]);
+  // 請求只帶做法，不帶新的待補：那個數字由資料庫照實際寫入的溫度變化算。
+  assertEquals(writes, [
+    [70, -4, null, "track"],
+    [66, 4, 4, "track"],
+    [70, 1, 0, "track"],
+  ]);
+  assert(
+    db.calls.every((c) => !("p_new_heat_refill" in c.params)),
+  );
 });
 
 Deno.test("沒有待補功能時同一段對話只到 68：對照組（migration 沒套）", async () => {
@@ -444,7 +468,7 @@ Deno.test("讀完待補之後、寫入之前，別的請求先把它用掉：改
     // 判定正常：70 度、沒有待補，加 1。判定壞掉：0 分，而且寫回去的待補是 0，不是舊的 4。
     assertEquals(row(db), [judge === "not json" ? 70 : 71, 0], judge);
     assertEquals(db.last(WRITE).p_expected_heat_refill, 0);
-    assertEquals(db.last(WRITE).p_new_heat_refill, 0);
+    assertEquals(db.last(WRITE).p_heat_refill_rule, "track");
   }
 });
 
@@ -471,7 +495,7 @@ const UNKNOWN: Failure[] = [
   },
   {
     label: "資料庫回錯（P0001）",
-    result: { error: "invalid p_new_heat_refill", errorCode: "P0001" },
+    result: { error: "invalid p_heat_refill_rule", errorCode: "P0001" },
   },
   {
     label: "逾時回錯、實際未寫（57014）",
@@ -795,6 +819,124 @@ Deno.test("一路小失誤最多記 8 分", async () => {
   assertEquals(row(db)[0], 58);
 });
 
+// ── 照實際少掉的度數記（Bruce 2027-01-01 回覆第二節「待補怎麼記」）──
+Deno.test("2 度被扣 4 分只少 2 度：待補記 2，不是 4；下一句接好最多補回那 2 度", async () => {
+  for (const mode of ["game", "beginner"] as const) {
+    const slipJudge = mode === "game"
+      ? PUSHY
+      : JUDGE({ connection: "defensive", impact: "medium" });
+    const db = seeded({ mode, temperature: 2, familiarity: 30 });
+    const slip = await send(db, { judge: slipJudge });
+    // 請求帶去的是判定扣的分數（4 分以上）；帳本只掉 2 度，畫面上也是 −2。
+    assert(
+      db.last(WRITE).p_temperature_delta <= -4,
+      `${mode} ${db.last(WRITE).p_temperature_delta}`,
+    );
+    assertEquals([slip.status, slip.score, slip.delta], [200, 0, -2], mode);
+    assertEquals(row(db), [0, 2], mode);
+    assertEquals(db.last(WRITE).p_heat_refill_rule, "track", mode);
+    // 下一句：跟沒有待補功能時比，最多只多補到那 2 度，補完待補歸 0。
+    const back = await send(db, { judge: JUDGE({ impact: "strong" }) });
+    const plain = seeded({
+      mode,
+      temperature: 0,
+      familiarity: slip.json.temperature.familiarityScore,
+      aiCount: 2,
+    });
+    plain.applied = false;
+    const without = await send(plain, { judge: JUDGE({ impact: "strong" }) });
+    assert(back.delta >= without.delta, mode);
+    assert(back.delta <= Math.max(without.delta, 2), `${mode} ${back.delta}`);
+    assertEquals(row(db), [back.score, Math.max(0, 2 - back.delta)], mode);
+  }
+});
+
+Deno.test("0 度被扣分：溫度沒掉，不留待補；下一句跟沒有待補功能時一模一樣", async () => {
+  for (const mode of ["game", "beginner"] as const) {
+    const slipJudge = mode === "game"
+      ? PUSHY
+      : JUDGE({ connection: "defensive", impact: "medium" });
+    const db = seeded({ mode, temperature: 0, familiarity: 30 });
+    const slip = await send(db, { judge: slipJudge });
+    // 判定照樣扣了 4 分以上、也照樣送去帳本；帳本在 0 度沒得掉，畫面上是 0。
+    assert(
+      db.last(WRITE).p_temperature_delta <= -4,
+      `${mode} ${db.last(WRITE).p_temperature_delta}`,
+    );
+    assertEquals([slip.status, slip.score, slip.delta], [200, 0, 0], mode);
+    assertEquals(row(db), [0, 0], mode);
+    // 連著再錯兩句也一樣：一度都沒掉，就一度都不記。
+    await send(db, { judge: slipJudge });
+    const third = await send(db, { judge: slipJudge });
+    assertEquals(row(db), [0, 0], mode);
+    const next = await send(db, { judge: JUDGE({ impact: "strong" }) });
+    const plain = seeded({
+      mode,
+      temperature: 0,
+      familiarity: third.json.temperature.familiarityScore,
+      aiCount: 4,
+    });
+    plain.applied = false;
+    const without = await send(plain, { judge: JUDGE({ impact: "strong" }) });
+    assertEquals(
+      [next.score, next.delta],
+      [without.score, without.delta],
+      mode,
+    );
+  }
+});
+
+Deno.test("3 度連著兩句太急：第一句掉 3 度記 3，第二句已經 0 度、不再多記", async () => {
+  const db = seeded({ temperature: 3, familiarity: 30 });
+  await send(db, { judge: PUSHY });
+  assertEquals(row(db), [0, 3]);
+  await send(db, { judge: PUSHY });
+  assertEquals(row(db), [0, 3]);
+});
+
+Deno.test("兩個請求都以為現在 2 度、都太急：只有一筆照 2 度算，另一筆對不上、用帶回來的 0 度重算，待補一共只記 2", async () => {
+  const db = seeded({ temperature: 2, familiarity: 30 });
+  const first = prepare(db, { judge: PUSHY });
+  const second = prepare(db, { judge: PUSHY, say: LINES[3] });
+  const [[a], [b]] = [await quiet(first), await quiet(second)];
+  assertEquals([a.status, b.status], [200, 200]);
+  assertEquals(row(db), [0, 2]);
+  // 第二個請求的第一筆寫入帶著舊的溫度（2 度），對不上、什麼都沒寫；重算後帶的是帳本的現值
+  // （0 度、待補 2），這一筆實際沒掉分，待補還是 2。
+  const writes = db.calls.filter((c) => c.fn === WRITE).map((c) => [
+    c.params.p_expected_temperature_score,
+    c.params.p_expected_heat_refill,
+    c.params.p_heat_refill_rule,
+  ]);
+  assertEquals(writes, [[2, null, "track"], [2, 2, "track"], [0, 2, "track"]]);
+});
+
+Deno.test("資料庫帶回來的待補跟照帶回來的溫度算出來的不一樣（例如它沒有照實際度數記）：當成敗不明，不再寫", async () => {
+  const db = seeded({ temperature: 2, familiarity: 30 });
+  // 帳本實際只掉 2 度，卻回報記了 4（照判定扣幾分記的舊做法）。
+  db.fail.set(WRITE, {
+    result: {
+      data: {
+        updated: true,
+        temperature_score: 0,
+        familiarity_score: 29,
+        partner_mood: "neutral",
+        partner_inner_thought: "",
+        heat_refill: 4,
+      },
+    },
+    applyFirst: true,
+  });
+  const [r, lines] = await sendLogged(db, { judge: PUSHY });
+  assertEquals([r.status, r.delta], [200, 0]);
+  assertEquals([db.count(WRITE), db.count(OLD_WRITE)], [1, 0]);
+  assert(
+    lines.some((x) =>
+      x.includes("practice_heat_refill_write_failed") && x.includes("unknown")
+    ),
+  );
+});
+
 Deno.test("「這個我不想講」那一句不加不減，待補不動", async () => {
   const db = seeded({ temperature: 66, familiarity: 54, refill: 4 });
   const r = await send(db, {
@@ -807,6 +949,87 @@ Deno.test("「這個我不想講」那一句不加不減，待補不動", async 
   });
   assertEquals([r.status, r.delta], [200, 0]);
   assertEquals(row(db), [66, 4]);
+});
+
+// ── Bruce 2027-01-01 回覆第 3 題（清單 15、19）：有急事又接住她的那一句 ──
+Deno.test("有急事又接住她的那一句：照常加分（跟沒有待補時加的一樣，越熱越難升照算），待補不用也不減；下一句平常接好才補", async () => {
+  const BIG_NEWS: Turn[] = [
+    ...OPENING,
+    { role: "ai", text: "你週末要幹嘛" },
+    { role: "user", text: "陪我媽去醫院看外婆 她上週開刀" },
+  ];
+  for (const mode of ["game", "beginner"] as const) {
+    const start = { mode, temperature: 66, familiarity: 54 };
+    const db = seeded({ ...start, refill: 4 });
+    const aside = await send(db, { turns: BIG_NEWS, judge: JUDGE() });
+    // 對照一：同一句、帳本上沒有待補（0）→ 加的一模一樣（沒有拿待補來補）。
+    const none = seeded({ ...start, refill: 0 });
+    const asideNone = await send(none, { turns: BIG_NEWS, judge: JUDGE() });
+    assert(aside.delta > 0, `${mode} ${aside.delta}`);
+    assertEquals(
+      [aside.status, aside.score, aside.delta],
+      [200, asideNone.score, asideNone.delta],
+      mode,
+    );
+    // 對照二：同一句、沒有待補功能（migration 沒套）→ 也一樣：就是平常打折後的加分。
+    const plain = seeded(start);
+    plain.applied = false;
+    const asidePlain = await send(plain, { turns: BIG_NEWS, judge: JUDGE() });
+    assertEquals([aside.score, aside.delta], [
+      asidePlain.score,
+      asidePlain.delta,
+    ], mode);
+    // 畫面的原因照平常寫。
+    assertEquals(
+      aside.json.temperature.reason,
+      "有接住她的情緒和前文，互動自然升溫。",
+      mode,
+    );
+    // 待補沒用、也沒減：帳本還是 4，請求帶的做法是 keep。
+    assertEquals(row(db), [aside.score, 4], mode);
+    assertEquals(db.last(WRITE).p_heat_refill_rule, "keep", mode);
+    assertEquals(db.last(WRITE).p_expected_heat_refill, 4, mode);
+    // 對照三：平常接好的一句（不是急事）會拿待補來補，加得比較多。
+    const usual = seeded({ ...start, refill: 4 });
+    const boosted = await send(usual, { judge: JUDGE() });
+    assert(boosted.delta > aside.delta, `${mode} ${boosted.delta}`);
+    // Game 66 度、待補 4：急事又接住的那一句 +1（打折後），平常接好的一句 +4（先補回來）。
+    // 新手同條件是 +1 對 +2。
+    assertEquals(
+      [aside.delta, boosted.delta],
+      mode === "game" ? [1, 4] : [1, 2],
+    );
+    assertEquals(row(usual)[1], Math.max(0, 4 - boosted.delta), mode);
+    // 急事那一句之後，下一句平常接好：那 4 度待補還在、這時才補。
+    const next = await send(db, { judge: JUDGE() });
+    const nextPlain = seeded({
+      ...start,
+      temperature: aside.score,
+      familiarity: aside.json.temperature.familiarityScore,
+      aiCount: 2,
+    });
+    nextPlain.applied = false;
+    assert(
+      next.delta > (await send(nextPlain, { judge: JUDGE() })).delta,
+      mode,
+    );
+    assertEquals(row(db)[1], Math.max(0, 4 - next.delta), mode);
+  }
+});
+
+Deno.test("有急事、判定說沒接住的那一句：不加不減，待補不動", async () => {
+  const db = seeded({ temperature: 66, familiarity: 54, refill: 4 });
+  const r = await send(db, {
+    turns: [
+      ...OPENING,
+      { role: "ai", text: "你上一段怎麼分的" },
+      { role: "user", text: "先等等，醫院打來了" },
+    ],
+    judge: JUDGE({ connection: "missed", partnerMood: "annoyed" }),
+  });
+  assertEquals([r.status, r.delta], [200, 0]);
+  assertEquals(row(db), [66, 4]);
+  assertEquals(db.last(WRITE).p_heat_refill_rule, "keep");
 });
 
 Deno.test("新手也接上了：扣掉的分數下一句先補回來", async () => {
