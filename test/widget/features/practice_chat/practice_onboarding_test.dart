@@ -1091,7 +1091,7 @@ void main() {
           findsOneWidget,
         );
       }
-      expect(find.text('提示 扣 1 則'), findsOneWidget, reason: '費用照原本寫');
+      expect(find.text('提示 最多扣 1 則'), findsOneWidget, reason: '費用照原本寫');
       // 自動預先產生的不算用過（QA19）：前面每一回合都有預取，照樣提醒。
       expect(
         h.chat.sent('hint').where((body) => body['prefetch'] == true),

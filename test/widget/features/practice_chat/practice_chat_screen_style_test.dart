@@ -2984,12 +2984,12 @@ void main() {
 
       expect(find.text('再要一次提示？'), findsOneWidget);
       expect(
-        find.text('這輪的方向已經給了：接著她剛才的話聊。\n'
-            '再按一次仍會用掉 1 顆提示（不扣聊天額度），結果大概差不多。'),
+        find.text('再按一次會用掉 1 顆提示。如果還是只有方向，不扣聊天額度；如果給了可以傳的句子，會扣 1 則。'),
         findsOneWidget,
       );
       expect(find.textContaining('教練建議先收手'), findsNothing);
       expect(find.textContaining('扣 1 則額度'), findsNothing);
+      expect(find.textContaining('結果大概差不多'), findsNothing);
 
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
@@ -3200,7 +3200,7 @@ void main() {
     );
 
     expect(find.text('Game Hint 剩 4 顆'), findsOneWidget);
-    expect(find.text('攻略 扣 1 則', findRichText: true), findsOneWidget);
+    expect(find.text('攻略 最多扣 1 則', findRichText: true), findsOneWidget);
     expect(find.text('看完整攻略'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('practice-hint-coaching-more')));
@@ -6431,6 +6431,83 @@ void main() {
     expect(find.text('這場練習已聊滿 20 回合'), findsOneWidget);
   });
 
+  // Bruce 2027-01-01 第 14 題：按鈕多了「最多」兩個字，小螢幕與放大字級時不能溢出、不能換行。
+  // 字級上限 1.4 是 App 自己夾的（`app.dart`）；測試字型每個字都是正方形，比真字型寬，偏保守。
+  for (final (mode, label, title) in [
+    (PracticeLearningMode.beginner, '提示 最多扣 1 則', 'Hint 剩 4 顆'),
+    (PracticeLearningMode.game, '攻略 最多扣 1 則', 'Game Hint 剩 4 顆'),
+  ]) {
+    for (final width in [320.0, 375.0]) {
+      for (final scale in [1.0, 1.3, 1.4]) {
+        testWidgets('「$label」在 ${width.toInt()} 寬、字級 $scale 倍：一行、不溢出，旁邊還放得下收合鈕',
+            (tester) async {
+          await pumpSeededChat(
+            tester,
+            revealedPreMsgSeed().copyWith(
+              learningMode: mode,
+              temperatureScore: 60,
+              messages: seededChat,
+              aiReplyCount: 1,
+              // 已經有一份提示：同一列還有收合鈕，最擠的情形。
+              hintUsedCount: 1,
+              hintCoaching: '先接她的話。',
+              hintReplies: const [
+                PracticeHintReply(
+                  type: PracticeHintReplyType.steady,
+                  label: '穩住回覆',
+                  text: '那妳今天過得怎麼樣？',
+                ),
+              ],
+            ),
+          );
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await tester.binding.setSurfaceSize(Size(width, 844));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(tester.takeException(), isNull);
+          final button = find.byKey(const ValueKey('practice-hint-button'));
+          expect(button, findsOneWidget);
+          final text = find.descendant(
+            of: button,
+            matching: find.text(label, findRichText: true),
+          );
+          expect(text, findsOneWidget);
+          final paragraph = tester.renderObject<RenderParagraph>(text);
+          // 一行：排出來的寬度放得下整段字不換行的寬度（兩段字大小不同，不能比框的上緣）。
+          expect(
+            paragraph.size.width + 0.5,
+            greaterThanOrEqualTo(
+                paragraph.getMaxIntrinsicWidth(double.infinity)),
+          );
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: label.length),
+          );
+          final lineHeight = boxes
+              .map((box) => box.bottom - box.top)
+              .reduce((a, b) => a > b ? a : b);
+          expect(paragraph.size.height, lessThan(lineHeight * 1.5));
+          expect(paragraph.didExceedMaxLines, isFalse);
+          // 整顆按鈕與收合鈕都在提示面板裡面，互不重疊。
+          final panel =
+              tester.getRect(find.byKey(const ValueKey('practice-hint-panel')));
+          final buttonRect = tester.getRect(button);
+          final toggle = tester.getRect(
+              find.byKey(const ValueKey('practice-hint-toggle-button')));
+          expect(buttonRect.left, greaterThanOrEqualTo(panel.left));
+          expect(toggle.right, lessThanOrEqualTo(panel.right));
+          expect(buttonRect.right, lessThanOrEqualTo(toggle.left + 2));
+          final titleWidth = tester.getSize(find.textContaining(title)).width;
+          debugPrint('B 小螢幕：${width.toInt()} 寬 $label 字級 $scale 按鈕寬 '
+              '${buttonRect.width.toStringAsFixed(1)}、標題寬 '
+              '${titleWidth.toStringAsFixed(1)}、面板寬 '
+              '${panel.width.toStringAsFixed(1)}');
+        });
+      }
+    }
+  }
+
   testWidgets('重新產生已付費的提示時按鈕不標價', (tester) async {
     await pumpSeededChat(
       tester,
@@ -6443,6 +6520,7 @@ void main() {
       ),
     );
     expect(find.text('提示', findRichText: true), findsOneWidget);
+    expect(find.text('提示 最多扣 1 則', findRichText: true), findsNothing);
     expect(find.text('提示 扣 1 則', findRichText: true), findsNothing);
   });
 
