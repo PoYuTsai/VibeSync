@@ -597,6 +597,27 @@ Deno.test("兼有貶低和越界：判定寫成「貶低＋有壓迫感」、程
   });
 });
 
+Deno.test("主審第 1 輪 P2：判定互相矛盾（貶低＋有壓迫感＋接穩了）、詞表又認得的那一句照舊合併，不會因為不合併而比關著多扣一截（新手 7／8、Game 13／14，不是 11／18）", async () => {
+  const say = "妳胸這麼平，傳張胸部照片來看看啊";
+  const judge = JUDGE({
+    connection: "overstepped",
+    boundary: "pushy",
+    testHandling: "passed",
+    impact: "medium",
+    partnerMood: "annoyed",
+  });
+  const got: Record<string, number[]> = {};
+  for (const mode of ASSISTED) {
+    const off = await chat({ mode, env: {}, say, judge });
+    const on = await chat({ mode, env: RESPONSE, say, judge });
+    // 跟沒有「詞表認得就不合併」這一步時一樣：同一個判定、詞表不認得的句子。
+    const merged = await chat({ mode, env: RESPONSE, say: DEMEANING, judge });
+    assertEquals(scoreOf(on), scoreOf(merged), mode);
+    got[mode] = [scoreOf(off)[0], scoreOf(on)[0]];
+  }
+  assertEquals(got, { beginner: [-7, -8], game: [-13, -14] });
+});
+
 Deno.test("原封貼提示卻被判有壓迫感的照扣：不會因為「只算一項」把 boundary 改回 safe 而變成受保護；扣的跟關著時一樣", async () => {
   for (const mode of ASSISTED) {
     const pasted = JUDGE({

@@ -1909,13 +1909,16 @@ type HeatRefillWrite =
 const MISSING_FUNCTION_CODES = ["PGRST202", "42883"];
 
 /**
- * 分數和待補同一筆寫入（`update_practice_learning_state_v2`）：兩個分數和資料庫記著的、這位
+ * 分數和待補同一筆寫入（`update_practice_learning_state_v3`）：兩個分數和資料庫記著的、這位
  * 角色的待補都跟這一輪拿來算的一樣才寫，所以同一份待補不會被兩個請求各用一次。永遠不丟錯；
  * 錯誤訊息只進 log，不往上丟（那段訊息帶著函式名，會被誤認成「學習欄位還沒建好」而回 503）。
  *
  * 新的待補不是這裡算了送過去的：只送這一輪的做法（`heatRefillRuleFor`），資料庫照它這一筆
  * 實際寫入的溫度變化自己算（下限 0、上限 100、一輪的加減上限都算在內）。寫進去之後，拿帶回來
  * 的溫度用同一條式子核對一次，對不上就當成敗不明。
+ *
+ * 只打 v3。v2（請求自己帶新的待補）留在資料庫裡給還沒換版的 Edge 用，這裡不退回去用它：
+ * 兩支在同一支 migration 裡，不會只有 v2 沒有 v3；v3 不存在就是 migration 沒套，走舊函式。
  */
 async function updateLearningStateWithRefill(opts: {
   supabase: PracticeSupabaseClient;
@@ -1938,7 +1941,7 @@ async function updateLearningStateWithRefill(opts: {
   try {
     const answer = await heatRefillRpcWithin(
       opts.supabase,
-      "update_practice_learning_state_v2",
+      "update_practice_learning_state_v3",
       {
         p_user_id: opts.userId,
         p_session_id: opts.sessionId,
@@ -2676,11 +2679,13 @@ async function judgeLearningState(opts: {
       : judgedClassification;
     // PR 9：貶低她的那一句只算一項。原封貼提示的那一句照原本判：判斷器寫了「有壓迫感」就
     // 不受保護（`shouldProtectAppliedHint`），不能被這一步改回 safe 反而變成受保護。
-    // 同一句兼有貶低和越界（Bruce 2027-01-01）：程式的越界詞表認得這一句，就不合併。
+    // 同一句兼有貶低和越界（Bruce 2027-01-01）：程式的越界詞表認得這一句，就不合併。判定
+    // 同時寫「接穩了」的不算：關著時那一項會抵掉一些，不合併反而扣得比關著多。
     const readClassification = opts.probe && !isExactAppliedHint(opts.request)
       ? withOneOffence(
         evidenced,
-        looksBoundaryCrossing(lastUserText(opts.request.turns)),
+        judgedClassification.testHandling !== "passed" &&
+          looksBoundaryCrossing(lastUserText(opts.request.turns)),
       )
       : evidenced;
     // 不想講、有急事不扣分：計分或回應任一個打開就有（規格 PR 3）。

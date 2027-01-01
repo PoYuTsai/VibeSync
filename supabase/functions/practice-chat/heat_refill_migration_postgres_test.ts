@@ -1,11 +1,14 @@
 // 小失誤補得快的 migration（20261231120000_practice_heat_refill.sql）真 Postgres 契約測試。
 // 用 PGlite 套用真實 migration，驗：舊函式套用前後行為不變、新函式「分數和待補都對得上才寫」、
 // 待補綁著角色、舊函式一寫待補就失效、可以重複套用、沒有 CHECK 約束、只有 service_role 能呼叫；
-// 新的待補由函式照它這一筆實際寫入的溫度變化算（下限 0、上限 100、一輪的加減上限都算在內），
-// 呼叫端只帶做法（track／keep／clear）。
+// 新版 Edge 打 `update_practice_learning_state_v3`：新的待補由函式照它這一筆實際寫入的溫度變化
+// 算（下限 0、上限 100、一輪的加減上限都算在內），呼叫端只帶做法（track／keep／clear）。
+// `update_practice_learning_state_v2`（請求自己帶新的待補）留給還沒換版的 Edge，跟 `828407f49`
+// 逐字相同；兩支寫同三格、同一組比對條件，可以在同一列上交錯。
 // PGlite 只有一條連線，兩個請求真的同時寫的情形在送審時另外用本機 PostgreSQL 多條連線演練。
 import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
 import {
+  assert,
   assertEquals,
   assertRejects,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
@@ -86,9 +89,32 @@ async function write(
 ) {
   const { rows } = await db.query<Record<string, unknown>>(
     `SELECT updated, temperature_score, familiarity_score, heat_refill
-     FROM public.update_practice_learning_state_v2(
+     FROM public.update_practice_learning_state_v3(
        $1, $2, $3, $4, $5, $6, 'neutral', '', $9, $7, $8)`,
     [USER, id, ...expected, ...delta, expectedRefill, rule, profile],
+  );
+  const r = rows[0];
+  return [r.updated, r.temperature_score, r.familiarity_score, r.heat_refill];
+}
+
+/**
+ * 還沒換版的 Edge（`828407f49`）打的那一支：`update_practice_learning_state_v2`，請求自己帶
+ * 新的待補。這支 migration 裡它跟 `828407f49` 逐字相同。
+ */
+async function writeV2(
+  db: PGlite,
+  id: string,
+  expected: [number, number],
+  delta: [number, number],
+  expectedRefill: number | null,
+  newRefill: number | null,
+  profile: string | null = P4,
+) {
+  const { rows } = await db.query<Record<string, unknown>>(
+    `SELECT updated, temperature_score, familiarity_score, heat_refill
+     FROM public.update_practice_learning_state_v2(
+       $1, $2, $3, $4, $5, $6, 'neutral', '', $9, $7, $8)`,
+    [USER, id, ...expected, ...delta, expectedRefill, newRefill, profile],
   );
   const r = rows[0];
   return [r.updated, r.temperature_score, r.familiarity_score, r.heat_refill];
@@ -494,7 +520,231 @@ Deno.test("keep：待補原樣（沒有就是 0），分數照寫；clear：歸 
   await db.close();
 });
 
-Deno.test("兩支新函式只有 service_role 能呼叫，都是 SECURITY DEFINER、search_path 固定", async () => {
+// ── 新舊版 Edge 混著跑（主審第 1 輪 P1）：v2 原樣留著 ──
+Deno.test("v2 照舊（`828407f49` 的測試原樣搬來）：請求帶的數字照寫、對不上不寫、重送不再加、上限與不合法參數", async () => {
+  const db = await setup();
+  await open(db, "s", "game", 70, 55);
+  // 規格的例子：70 度太急 −4、記 4；接好一句 +4、歸 0；再來 +1。
+  assertEquals(await writeV2(db, "s", [70, 55], [-4, -1], null, 4), [
+    true,
+    66,
+    54,
+    4,
+  ]);
+  assertEquals(await read(db, "s"), [true, 4]);
+  for (
+    const [expected, refill] of [
+      [[66, 54], null],
+      [[66, 54], 8],
+      [[70, 55], 4],
+      [[66, 55], 4],
+    ] as Array<[[number, number], number | null]>
+  ) {
+    assertEquals(await writeV2(db, "s", expected, [4, 2], refill, 0), [
+      false,
+      66,
+      54,
+      4,
+    ]);
+  }
+  assertEquals(await writeV2(db, "s", [66, 54], [4, 2], 4, 0), [
+    true,
+    70,
+    56,
+    0,
+  ]);
+  assertEquals(await writeV2(db, "s", [66, 54], [4, 2], 4, 0), [
+    false,
+    70,
+    56,
+    0,
+  ]);
+  assertEquals(await writeV2(db, "s", [70, 56], [1, 1], 0, 0), [
+    true,
+    71,
+    57,
+    0,
+  ]);
+  // v2 不看溫度動了幾度：0 分也可以寫 4（舊版照判定扣幾分記）。
+  assertEquals(await writeV2(db, "s", [71, 57], [0, 0], 0, 4), [
+    true,
+    71,
+    57,
+    4,
+  ]);
+  await open(db, "g", "game", 50, 20);
+  assertEquals(await writeV2(db, "g", [50, 20], [30, -30], null, 0), [
+    true,
+    68,
+    2,
+    0,
+  ]);
+  for (
+    const [expected, next] of [[null, 9], [null, -1], [9, 0], [-1, 0], [
+      null,
+      null,
+    ]] as Array<[number | null, number | null]>
+  ) {
+    await assertRejects(
+      () => writeV2(db, "g", [68, 2], [1, 1], expected, next),
+      Error,
+      "invalid p_",
+    );
+  }
+  // 舊函式一寫，v2 記的待補也失效。
+  await writeV2(db, "g", [68, 2], [-4, 0], 0, 4);
+  assertEquals(await oldWrite(db, "g", [64, 2], [0, 0]), [true, 64, 2]);
+  assertEquals(await read(db, "g"), [true, null]);
+  // 兩支各自只有一個版本，最後一個參數的型別不同。
+  const { rows } = await db.query<{ name: string; args: string }>(
+    `SELECT proname AS name, pg_get_function_identity_arguments(oid) AS args
+     FROM pg_proc WHERE proname LIKE 'update_practice_learning_state_v%' ORDER BY proname`,
+  );
+  assertEquals(rows.map((r) => r.name), [
+    "update_practice_learning_state_v2",
+    "update_practice_learning_state_v3",
+  ]);
+  assert(rows[0].args.endsWith("p_new_heat_refill integer"), rows[0].args);
+  assert(rows[1].args.endsWith("p_heat_refill_rule text"), rows[1].args);
+  await db.close();
+});
+
+Deno.test("主審的混版劇本：新版（v3）扣 4 度留待補 4 → 舊版（v2）下一輪 0 分 → 新版再接好一句升回 70、待補歸 0", async () => {
+  const db = await setup();
+  await open(db, "s", "game", 70, 55);
+  assertEquals(await write(db, "s", [70, 55], [-4, -1], null), [
+    true,
+    66,
+    54,
+    4,
+  ]);
+  // 舊版 Edge：讀到 4、這一輪 0 分、照它的算法新的待補還是 4，打 v2。
+  assertEquals(await read(db, "s"), [true, 4]);
+  assertEquals(await writeV2(db, "s", [66, 54], [0, 0], 4, 4), [
+    true,
+    66,
+    54,
+    4,
+  ]);
+  // 新版：待補還讀得到，接好一句補回來。
+  assertEquals(await read(db, "s"), [true, 4]);
+  assertEquals(await write(db, "s", [66, 54], [4, 2], 4), [true, 70, 56, 0]);
+  await db.close();
+});
+
+Deno.test("v2 與 v3 在同一列上交錯：待補不會復活、不超過 8、不會寫壞；舊版那幾輪照判定扣幾分記（舊版原本的行為）", async () => {
+  const db = await setup();
+  // 一、舊版扣 4（記 4）→ 新版加 4：歸 0；之後兩支都讀到 0，誰也補不到第二次。
+  await open(db, "a", "game", 70, 55);
+  await writeV2(db, "a", [70, 55], [-4, -1], null, 4);
+  assertEquals(await write(db, "a", [66, 54], [4, 2], 4), [true, 70, 56, 0]);
+  assertEquals(await writeV2(db, "a", [66, 54], [4, 2], 4, 0), [
+    false,
+    70,
+    56,
+    0,
+  ]);
+  assertEquals(await write(db, "a", [66, 54], [4, 2], 4), [false, 70, 56, 0]);
+  // 二、新版在 2 度掉 2 度記 2 → 舊版加 1 分（它算 2−1＝1）→ 新版再加 5：歸 0、不變負。
+  await open(db, "b", "game", 2, 30);
+  assertEquals(await write(db, "b", [2, 30], [-4, 0], null), [true, 0, 30, 2]);
+  assertEquals(await writeV2(db, "b", [0, 30], [1, 0], 2, 1), [
+    true,
+    1,
+    30,
+    1,
+  ]);
+  assertEquals(await write(db, "b", [1, 30], [5, 0], 1), [true, 6, 30, 0]);
+  // 三、舊版在 0 度被扣 4 分：溫度沒掉、它照樣記 4（舊版的行為，混版期間還會有）→ 新版接著
+  //     加 3 度抵 3、剩 1；最多就是舊版自己會記的那個數，不會更多。
+  await open(db, "c", "game", 0, 30);
+  assertEquals(await writeV2(db, "c", [0, 30], [-4, 0], null, 4), [
+    true,
+    0,
+    30,
+    4,
+  ]);
+  assertEquals(await write(db, "c", [0, 30], [3, 0], 4), [true, 3, 30, 1]);
+  // 四、兩邊輪流扣：新版記到 8，舊版再帶 8、新版再扣，都停在 8。
+  await open(db, "d", "game", 70, 55);
+  await write(db, "d", [70, 55], [-5, 0], null);
+  await writeV2(db, "d", [65, 55], [-2, 0], 5, 7);
+  assertEquals(await write(db, "d", [63, 55], [-9, 0], 7), [true, 54, 55, 8]);
+  assertEquals(await writeV2(db, "d", [54, 55], [-4, 0], 8, 8), [
+    true,
+    50,
+    55,
+    8,
+  ]);
+  // 五、新版清掉（大失誤）之後，舊版帶著舊的預期值（8）寫不進去；照現值（0）寫、0 分，還是 0。
+  assertEquals(await write(db, "d", [50, 55], [-9, 0], 8, P4, "clear"), [
+    true,
+    41,
+    55,
+    0,
+  ]);
+  assertEquals(await writeV2(db, "d", [41, 55], [0, 0], 8, 8), [
+    false,
+    41,
+    55,
+    0,
+  ]);
+  assertEquals(await writeV2(db, "d", [41, 55], [0, 0], 0, 0), [
+    true,
+    41,
+    55,
+    0,
+  ]);
+  // 六、新版 keep（不計分那一句）之後舊版照讀照寫。
+  await open(db, "e", "game", 70, 55);
+  await write(db, "e", [70, 55], [-4, -1], null);
+  assertEquals(await write(db, "e", [66, 54], [1, 1], 4, P4, "keep"), [
+    true,
+    67,
+    55,
+    4,
+  ]);
+  assertEquals(await writeV2(db, "e", [67, 55], [1, 0], 4, 3), [
+    true,
+    68,
+    55,
+    3,
+  ]);
+  // 七、換角色：舊版用 006 寫過之後，004 在新版讀不到、以為還有的寫不進去。
+  assertEquals(await writeV2(db, "e", [68, 55], [1, 0], null, 0, P6), [
+    true,
+    69,
+    55,
+    0,
+  ]);
+  assertEquals(await read(db, "e"), [true, null]);
+  assertEquals(await write(db, "e", [69, 55], [3, 0], 3), [
+    false,
+    69,
+    55,
+    null,
+  ]);
+  // 八、舊的計分函式（更舊的 Edge，或讀失敗的那一輪）寫過之後，兩支都當沒有。
+  await open(db, "f", "game", 70, 55);
+  await write(db, "f", [70, 55], [-4, -1], null);
+  await oldWrite(db, "f", [66, 54], [0, 0]);
+  assertEquals(await read(db, "f"), [true, null]);
+  assertEquals(await writeV2(db, "f", [66, 54], [4, 2], 4, 0), [
+    false,
+    66,
+    54,
+    null,
+  ]);
+  assertEquals(await write(db, "f", [66, 54], [4, 2], 4), [
+    false,
+    66,
+    54,
+    null,
+  ]);
+  await db.close();
+});
+
+Deno.test("三支新函式只有 service_role 能呼叫，都是 SECURITY DEFINER、search_path 固定；v2 的函式本體跟 828407f49 那一版一樣", async () => {
   const db = await setup();
   const { rows } = await db.query(
     `SELECT p.proname,
@@ -504,7 +754,8 @@ Deno.test("兩支新函式只有 service_role 能呼叫，都是 SECURITY DEFINE
             has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
             has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role
      FROM pg_proc p
-     WHERE p.proname IN ('get_practice_heat_refill', 'update_practice_learning_state_v2')
+     WHERE p.proname IN ('get_practice_heat_refill', 'update_practice_learning_state_v2',
+                         'update_practice_learning_state_v3')
      ORDER BY 1`,
   );
   const expected = {
@@ -517,6 +768,13 @@ Deno.test("兩支新函式只有 service_role 能呼叫，都是 SECURITY DEFINE
   assertEquals(rows, [
     { proname: "get_practice_heat_refill", ...expected },
     { proname: "update_practice_learning_state_v2", ...expected },
+    { proname: "update_practice_learning_state_v3", ...expected },
   ]);
+  // `git show 828407f49:supabase/migrations/20261231120000_practice_heat_refill.sql` 裡 v2
+  // 兩個 $$ 之間那一段的 md5。這個數字變了＝有人動到 v2 的本體，還沒換版的 Edge 會受影響。
+  const body = await db.query<{ md5: string }>(
+    `SELECT md5(prosrc) AS md5 FROM pg_proc WHERE proname = 'update_practice_learning_state_v2'`,
+  );
+  assertEquals(body.rows, [{ md5: "b398810755b19735b91490ad4c6ffea0" }]);
   await db.close();
 });

@@ -757,7 +757,7 @@ function isSmallSlip(c: TurnClassification): boolean {
 }
 
 /**
- * 這一輪對待補做什麼，跟分數同一筆送給 `update_practice_learning_state_v2`：
+ * 這一輪對待補做什麼，跟分數同一筆送給 `update_practice_learning_state_v3`：
  * - `keep`：不計分的那一句（`setAside`）不動，判定順手寫她不高興也不清掉（規格 PR 6）。
  * - `clear`：大的失誤一度都不記，也把之前沒補完的清掉，只能照越熱越難升慢慢來。
  * - `track`：其餘（小失誤、平常的一句）照帳本上溫度實際動了幾度記。

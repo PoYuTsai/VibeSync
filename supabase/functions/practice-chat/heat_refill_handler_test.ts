@@ -29,7 +29,9 @@ const GIRL: Record<Mode, string> = {
   game: "practice_girl_004",
 };
 const READ = "get_practice_heat_refill";
-const WRITE = "update_practice_learning_state_v2";
+const WRITE = "update_practice_learning_state_v3";
+/** 還沒換版的 Edge（`828407f49`）打的那一支：請求自己帶新的待補。新版不打。 */
+const V2_WRITE = "update_practice_learning_state_v2";
 const OLD_WRITE = "update_practice_learning_state";
 const UPSERT = "upsert_practice_relationship_thread";
 const MISSING =
@@ -148,14 +150,16 @@ class Db {
         },
       };
     }
-    if (fn === OLD_WRITE || fn === WRITE) {
-      if (fn === WRITE && !this.applied) {
+    if (fn === OLD_WRITE || fn === WRITE || fn === V2_WRITE) {
+      // v2 與 v3 都是這支 migration 的：一起存在、一起不存在。
+      const tracks = fn !== OLD_WRITE;
+      if (tracks && !this.applied) {
         return { error: MISSING, errorCode: "PGRST202" };
       }
       const matches = session !== undefined &&
         session.temperature === p.p_expected_temperature_score &&
         session.familiarity === p.p_expected_familiarity_score &&
-        (fn === OLD_WRITE ||
+        (!tracks ||
           this.valid(session, p.p_profile_id) === p.p_expected_heat_refill);
       if (
         fn === WRITE &&
@@ -174,14 +178,17 @@ class Db {
         );
         // 舊函式不認得待補：它一寫，帳本上的待補就失效。
         // 新函式照帳本實際動了幾度算（下限 0、上限 100、一輪的加減上限都算在內）。
-        session.refill = fn !== WRITE
+        // v2 照請求帶來的數字寫（還沒換版的 Edge 照判定扣幾分算好送來）。
+        session.refill = !tracks
           ? null
+          : fn === V2_WRITE
+          ? p.p_new_heat_refill
           : p.p_heat_refill_rule === "keep"
           ? carried
           : p.p_heat_refill_rule === "clear"
           ? 0
           : Math.max(0, Math.min(8, carried - (session.temperature - before)));
-        session.refillProfile = fn === WRITE ? p.p_profile_id : undefined;
+        session.refillProfile = tracks ? p.p_profile_id : undefined;
       }
       return {
         data: {
@@ -190,7 +197,7 @@ class Db {
           familiarity_score: session?.familiarity ?? null,
           partner_mood: p.p_partner_mood ?? "neutral",
           partner_inner_thought: p.p_partner_inner_thought ?? "",
-          ...(fn === WRITE
+          ...(tracks
             ? { heat_refill: this.valid(session, p.p_profile_id) }
             : {}),
         },
@@ -528,7 +535,7 @@ const UNKNOWN: Failure[] = [
     label: "錯誤訊息像函式不存在、但錯誤碼不是那兩個",
     result: {
       error:
-        "Could not find the function public.update_practice_learning_state_v2 in the schema cache",
+        "Could not find the function public.update_practice_learning_state_v3 in the schema cache",
       errorCode: "PGRST203",
     },
   },
@@ -935,6 +942,76 @@ Deno.test("資料庫帶回來的待補跟照帶回來的溫度算出來的不一
       x.includes("practice_heat_refill_write_failed") && x.includes("unknown")
     ),
   );
+});
+
+// ── 新舊版 Edge 混著跑（主審第 1 輪 P1）──
+/** 還沒換版的 Edge 送一輪：打 v2，新的待補照它自己的算法（判定扣幾分記幾分）算好帶來。 */
+function oldEdgeTurn(db: Db, delta: number, familiarityDelta = 0) {
+  const s = db.sessions.get("session-1")!;
+  const stored = s.refillProfile === GIRL.game ? s.refill : null;
+  return db.rpc(V2_WRITE, {
+    p_session_id: "session-1",
+    p_expected_temperature_score: s.temperature,
+    p_expected_familiarity_score: s.familiarity,
+    p_temperature_delta: delta,
+    p_familiarity_delta: familiarityDelta,
+    p_profile_id: GIRL.game,
+    p_expected_heat_refill: stored,
+    p_new_heat_refill: Math.min(8, Math.max(0, (stored ?? 0) - delta)),
+  })!.data as Json;
+}
+
+Deno.test("主審的混版劇本：新版太急掉 4 度留待補 4 → 還沒換版的 Edge 下一輪 0 分（打 v2）→ 新版再接好一句升回 70；新版自己從頭到尾不打 v2", async () => {
+  const db = seeded();
+  const slip = await send(db, { judge: PUSHY });
+  assertEquals([slip.score, slip.delta], [66, -4]);
+  assertEquals(row(db), [66, 4]);
+  // 舊版那一輪：v2 還在，寫得進去，待補原樣是 4（不會退回舊函式把待補弄失效）。
+  const old = oldEdgeTurn(db, 0);
+  assertEquals([old.updated, old.temperature_score, old.heat_refill], [
+    true,
+    66,
+    4,
+  ]);
+  assertEquals(row(db), [66, 4]);
+  const back = await send(db);
+  assertEquals([back.status, back.score, back.delta], [200, 70, 4]);
+  assertEquals(row(db), [70, 0]);
+  // 新版兩輪都只打 v3；v2 只有上面舊版那一次；舊的計分函式一次都沒打。
+  assertEquals([db.count(WRITE), db.count(V2_WRITE), db.count(OLD_WRITE)], [
+    2,
+    1,
+    0,
+  ]);
+});
+
+Deno.test("混版的其他交錯：舊版扣的分新版接著補；新版在 2 度記的 2，舊版加 1 分後剩 1；都不會復活、不超過 8", async () => {
+  // 舊版太急 −4（記 4），新版接好：補回 70。
+  const a = seeded();
+  assertEquals(oldEdgeTurn(a, -4, -1).heat_refill, 4);
+  const back = await send(a);
+  assertEquals([back.score, back.delta], [70, 4]);
+  assertEquals(row(a), [70, 0]);
+  // 已經補完：舊版再來一輪 0 分，待補還是 0；新版下一句照平常 +1。
+  assertEquals(oldEdgeTurn(a, 0).heat_refill, 0);
+  assertEquals((await send(a)).delta, 1);
+  // 新版在 2 度掉 2 度記 2；舊版加 1 分 → 剩 1。
+  const b = seeded({ temperature: 2, familiarity: 30 });
+  await send(b, { judge: PUSHY });
+  assertEquals(row(b), [0, 2]);
+  assertEquals(oldEdgeTurn(b, 1).heat_refill, 1);
+  assertEquals(row(b), [1, 1]);
+  // 新版記到 8，舊版再扣：還是 8。
+  const c = seeded();
+  await send(c, { judge: PUSHY });
+  await send(c, { judge: PUSHY });
+  assertEquals(row(c), [62, 8]);
+  assertEquals(oldEdgeTurn(c, -4).heat_refill, 8);
+  // 新版越界清掉之後，舊版 0 分的一輪不會把它帶回來。
+  const d = seeded({ temperature: 66, familiarity: 54, refill: 4 });
+  await send(d, { judge: OVERSTEP });
+  assertEquals(row(d)[1], 0);
+  assertEquals(oldEdgeTurn(d, 0).heat_refill, 0);
 });
 
 Deno.test("「這個我不想講」那一句不加不減，待補不動", async () => {
