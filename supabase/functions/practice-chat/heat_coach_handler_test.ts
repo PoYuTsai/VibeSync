@@ -34,6 +34,8 @@ import {
   HOLD_GUIDANCE,
   REFUSED_TOPIC_GUIDANCE,
 } from "./hint.ts";
+import { hintRejectedByApp } from "./hint_app_contract.ts";
+import { GUIDANCE_ONLY_COACHING } from "./invite_hold_serving.ts";
 import { resolvePracticeProfile } from "./practice_persona.ts";
 import { buildDebriefMessages } from "./prompt.ts";
 import { storedInviteStopped } from "./relationship_thread.ts";
@@ -2351,6 +2353,86 @@ Deno.test("範例（給報告用，也當鎖）：她明確拒絕過、模型兩
     console.log("舊版請求的回應：" + oldOn.body);
     console.log("存檔：" + JSON.stringify(record(newOn).p_result));
   }
+});
+
+// ── Bruce 2027-01-01 第 13 題：只給一句方向、講評整段都在教他約 ──
+Deno.test("Bruce 第 13 題・存著的那一份兩張都在約（四條重播的路 × 新手與 Game × 還在意與明確拒絕過）：講評整段都在教他約時，新版請求的講評換成固定那一段、App 收得下；講評還有剩時照舊是剩下的那幾句；舊版請求與關著時回應照舊（原講評原樣）；每一筆 RPC（含扣點參數）跟換講評之前一樣——只有回應裡的講評那一格不同；存檔不寫回", async () => {
+  const ALL_INVITE = "下次直接約她週六見面。過兩天再約她一次。";
+  const SOME_LEFT = "她說想先聊聊。下次再約她。";
+  const paths = HINT_PATHS.filter(([, callsModel]) => !callsModel);
+  assertEquals(paths.length, 4);
+  let cells = 0;
+  for (const mode of MODES) {
+    for (const [path, , shape] of paths) {
+      for (const hold of HOLDS) {
+        for (
+          const [coaching, said] of [
+            [ALL_INVITE, GUIDANCE_ONLY_COACHING],
+            [SOME_LEFT, "她說想先聊聊。"],
+          ]
+        ) {
+          const where = `${mode} ${path} ${hold} ${coaching}`;
+          const { body, more } = shape([INVITING, INVITING_2], mode, coaching);
+          const ask = (env: Record<string, string>, app: Json) =>
+            hint({
+              mode,
+              hold,
+              env: { ...env, ...PREFETCH },
+              body: { ...app, ...body },
+              drafts: [],
+              more,
+            });
+          const [newOn, newOff, oldOn, oldOff] = [
+            await ask(ON, NEW_APP),
+            await ask(AGENCY, NEW_APP),
+            await ask(ON, OLD_APP),
+            await ask(AGENCY, OLD_APP),
+          ];
+          for (const r of [newOn, newOff, oldOn, oldOff]) {
+            assertEquals(r.status, 200, where + r.body);
+            assertEquals(r.calls, 0, where);
+          }
+          // 新版請求、開著：一句方向＋這一格的講評；App 收得下。
+          assertEquals(newOn.json.replies, [], where);
+          assertEquals(newOn.json.noPasteableKind, "guidance", where);
+          assertEquals(
+            newOn.json.noPasteableReason,
+            HOLD_GUIDANCE[hold],
+            where,
+          );
+          assertEquals(newOn.json.coaching, said, where);
+          assertEquals(hintRejectedByApp(newOn.json), null, where);
+          // 關著、或舊版請求：原講評原樣、兩張都在，跟關著逐位元組相同。
+          assertEquals(oldOn.body, oldOff.body, where);
+          for (const r of [newOff, oldOn, oldOff]) {
+            assertEquals(r.json.coaching, coaching, where);
+            assertEquals(r.texts, [INVITING, INVITING_2], where);
+          }
+          // RPC：舊版請求跟關著相同；新版請求只差既有的「只給方向不扣聊天額度」那一格，
+          // 而且跟講評有沒有換無關（兩種講評的扣點參數一樣，下面一起比）。
+          assertEquals(
+            JSON.stringify(oldOn.rpcCalls),
+            JSON.stringify(oldOff.rpcCalls),
+            where,
+          );
+          assertEquals(newOn.rpcs, newOff.rpcs, where);
+          for (const call of newOn.rpcCalls) {
+            // 沒有任何一筆把固定那一段寫進資料庫。
+            assert(
+              !JSON.stringify(call).includes(GUIDANCE_ONLY_COACHING),
+              where,
+            );
+          }
+          assert(
+            newOn.paid.every(([, chargeQuota]) => chargeQuota !== true),
+            where,
+          );
+          cells++;
+        }
+      }
+    }
+  }
+  assertEquals(cells, 2 * 4 * 2 * 2);
 });
 
 // ── 主審重做版第 1 輪 P1：過濾後只剩看不見的卡 ──

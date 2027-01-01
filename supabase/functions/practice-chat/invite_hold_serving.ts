@@ -62,6 +62,25 @@ function coachingForHold(coaching: string): string {
 }
 
 /**
+ * Bruce 2027-01-01 第 13 題：「只給一句方向」那一份的講評整段都在教他約（每一句都被拿掉）時，
+ * 換成這一段，一字不差。三種「不談邀約」共用這一段（他只給了一段）。
+ */
+export const GUIDANCE_ONLY_COACHING =
+  "她現在還不想見面，先不急著約。接著她剛才的話聊，讓她聊得自在。";
+
+/**
+ * 「只給一句方向」那一份的講評。明確條件只有一個：原講評有字、而且拿掉教他約／扭曲她拒絕的
+ * 句子以後一句都不剩 → 固定那一段。其餘照 `coachingForHold`（還有剩＝剩下的；沒有東西要拿掉
+ * ＝原講評；原講評本來就是空字串＝照舊是空字串）。
+ * 還剩至少一張卡的那一份不走這裡（Bruce 只點名只給方向的那一種），整段被拿光仍保留原講評。
+ */
+function coachingForGuidanceOnly(coaching: string): string {
+  const rest = withoutHeldAdvice(coaching, carriesMarker);
+  if (rest !== "") return rest;
+  return coaching === "" ? coaching : GUIDANCE_ONLY_COACHING;
+}
+
+/**
  * 看不見的字：空白、Unicode 格式字元（零寬空白 U+200B–U+200D、U+2060、U+FEFF…）、控制字元、
  * 組合用記號與變體選擇符（單獨存在時畫面上什麼都沒有）、Unicode 預設可忽略字元（含韓文填充字元
  * U+115F、U+1160、U+3164、U+FFA0）、盲文空白 U+2800。單一字元類別，線性。
@@ -97,7 +116,7 @@ export interface HintForHold {
  * | `hold` 是 null、形狀看不懂、原稿本來就沒有可貼句（含每一張都看不見） | 原稿（同一個物件） |
  * | 沒有哪一張、哪一句要拿掉 | 原稿（同一個物件） |
  * | 拿掉以後還剩至少一張看得見的 | 剩下的卡＋拿掉那幾句的講評 |
- * | 一張看得見的都不剩 | `replies: []`＋一句方向＋`noPasteableKind: "guidance"` |
+ * | 一張看得見的都不剩 | `replies: []`＋一句方向＋`noPasteableKind: "guidance"`；講評整段被拿光時換成 `GUIDANCE_ONLY_COACHING` |
  * | 內部出錯 | 原稿（同一個物件） |
  */
 export function hintForHold(
@@ -125,7 +144,7 @@ export function hintForHold(
         hint: {
           ...original,
           replies: [],
-          coaching: coachingForHold(coaching),
+          coaching: coachingForGuidanceOnly(coaching),
           noPasteableReason: HOLD_GUIDANCE[hold],
           noPasteableKind: "guidance",
         },
