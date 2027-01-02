@@ -1474,7 +1474,9 @@ export function parseTurnClassification(
     throw new Error("turn classification missing hintAlignment");
   }
   const repairedFields: string[] = [];
-  // 三個照原本的順序解析：兩個欄位同時壞掉時，丟的還是原本那一個錯。
+  // `connection` 的壞字串不再丟錯，所以它跟另一個欄位同時壞掉時，紀錄裡的錯是另一個欄位的
+  // （例如非法 `impact`：修之前記 missing connection，現在記 missing impact），一樣整筆作廢。
+  // 三個照原本的順序解析，其餘組合丟的錯不變。
   const connection = parseConnection(parsed.connection, repairedFields);
   const impact = parseImpact(parsed.impact);
   const testHandling = parseTestHandling(parsed.testHandling);

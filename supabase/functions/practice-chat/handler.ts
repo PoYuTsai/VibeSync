@@ -2628,6 +2628,11 @@ async function judgeLearningState(opts: {
     knownPartnerState = partnerStateFromUpdateResult(result) ??
       knownPartnerState;
   };
+  /**
+   * issue #284：這一輪的 `connection` 是修出來的（修之前整筆作廢、走下面 catch 的備援）。
+   * 備援那條路寫不進去時吞掉錯誤、照常交付已扣額度的回覆；修出來的那一輪照樣。
+   */
+  let connectionRepaired = false;
   try {
     const rawClassification = await opts.deps.callDeepSeek({
       apiKey: opts.apiKey,
@@ -2673,6 +2678,8 @@ async function judgeLearningState(opts: {
         ...(opts.probe ? { requireProbe: true } : {}),
       },
     );
+    connectionRepaired =
+      judgedClassification.repairedFields?.includes("connection") === true;
     // PR 7：沒有事前證據（上一輪沒確認她在探他）就不留接穩或沒接穩。
     const evidenced = opts.probe
       ? withProbeEvidence(judgedClassification, opts.probe.answering)
@@ -2803,6 +2810,25 @@ async function judgeLearningState(opts: {
       opts.currentFamiliarity,
     );
   } catch (e) {
+    // issue #284（主審第 1 輪 P1）：`connection` 修出來的那一輪，判定之後的任何失敗（寫入
+    // 回錯、資料表或函式找不到、成敗不明、撞到別的請求又對不上）都照修之前備援那條路寫不
+    // 進去時的做法：記同一個事件、不再寫任何東西、這一句 0 分，回覆照常交付。不往外丟：
+    // 往外丟會變成 503，而額度在叫判定之前就扣了。合法判定的那一輪不走這裡，照下面原本的。
+    if (connectionRepaired) {
+      // 撞到別的請求又對不上（沒有錯誤可記）：備援那條路也是不記、直接回。
+      if (getErrorMessage(e) !== "learning_state_update_not_applied") {
+        logWarn("practice_chat_learning_fallback_update_failed", {
+          user: summarizeUser(opts.userId),
+          error: getErrorMessage(e),
+        });
+      }
+      return withUnwrittenLearningScores(
+        fallback,
+        knownTemperature,
+        knownFamiliarity,
+        knownPartnerState,
+      );
+    }
     // 小失誤補得快：新的那支寫入不知道成功沒有。不再寫任何東西，照「計分寫入失敗」回：
     // 資料庫最後回報的分數、這一輪 0 分。
     if (refillWriteUnknown) {
