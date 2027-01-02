@@ -1203,7 +1203,15 @@ function parseIntegerDelta(value: unknown): number {
   throw new Error("temperature judgement missing integer delta");
 }
 
-function parseConnection(value: unknown): TurnConnection {
+/**
+ * issue #284：`connection` 是字串、但不在允許的五個值裡（實測是 `"connected"`，那是
+ * `coherence` 的值）時不再整筆作廢：記一筆 repair、退到 `neutral`，其餘欄位照模型判的用。
+ * 比對照其他欄位的慣例逐字比：大小寫不同、前後有空白的都算壞值，不猜它原本想寫哪一個。
+ * 欄位整個缺、`null`、不是字串的照舊丟錯（走 fallback）。
+ *
+ * 不知道他有沒有接住，就不給加分：見 `parseTurnClassification` 裡 `testHandling` 那一行。
+ */
+function parseConnection(value: unknown, repaired: string[]): TurnConnection {
   if (
     value === "caught" ||
     value === "neutral" ||
@@ -1212,6 +1220,10 @@ function parseConnection(value: unknown): TurnConnection {
     value === "overstepped"
   ) {
     return value;
+  }
+  if (typeof value === "string") {
+    repaired.push("connection");
+    return "neutral";
   }
   throw new Error("turn classification missing connection");
 }
@@ -1462,10 +1474,20 @@ export function parseTurnClassification(
     throw new Error("turn classification missing hintAlignment");
   }
   const repairedFields: string[] = [];
+  // 三個照原本的順序解析：兩個欄位同時壞掉時，丟的還是原本那一個錯。
+  const connection = parseConnection(parsed.connection, repairedFields);
+  const impact = parseImpact(parsed.impact);
+  const testHandling = parseTestHandling(parsed.testHandling);
   return {
-    connection: parseConnection(parsed.connection),
-    impact: parseImpact(parsed.impact),
-    testHandling: parseTestHandling(parsed.testHandling),
+    connection,
+    impact,
+    // issue #284：`connection` 是修出來的＝不知道他有沒有接住。這時 `passed` 不算數（當成
+    // `none`）：這一筆只剩 neutral／none，新手的獎勵閘門與 Game 的正向證據都過不了，所以
+    // 修出來的回合最多 0 分，跟修之前整筆作廢時一樣；`failed` 與 boundary 的扣分照模型判的。
+    testHandling:
+      repairedFields.includes("connection") && testHandling === "passed"
+        ? "none"
+        : testHandling,
     boundary: parseBoundary(parsed.boundary),
     hintAlignment: parseHintAlignment(parsed.hintAlignment),
     partnerMood: parsePartnerMood(
