@@ -2,6 +2,28 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## issue #284：評分器 connection 填了不認得的值時不再整回合作廢
+
+- 分支 `claude/issue-284-connection-repair`，基準 `af111c4df`。改 `temperature.ts`、`handler.ts`。**沒有開關，部署即生效**（約 0.5% 的回合）。沒有 migration、沒有改 App、沒有改評分 prompt。
+- 做法：`connection` 是字串但不在允許值裡 → 記 `repairedFields: ["connection"]`、退成 `neutral`，其餘欄位照模型；修出來的那一輪 `passed` 當 `none`，所以最多 0 分。欄位缺、非字串、其他欄位壞值照舊整筆作廢。修出來的那一輪若分數寫不進去，照原本備援路回 200、0 分、不補寫。
+- 刻意的行為改變：原本因此 0 分的回合，模型同時判 `failed`／`pushy`／`overstep` 時現在照扣，`overstep` 計入三次封鎖。
+- 驗證：Edge 契約 6,125 passed。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2027-01-02-issue-284-connection-repair/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `41a5f5b13` | `c743e69e134753a01c8ef90c38900e0ea0fbfd580fa5594c829c6f696a73b68e` | `d22e721879439fd6de1be31057913acf9658372e9fb97639888853b1b97efea0` | BLOCKED（修復回合寫入失敗時扣了額度卻 200 變 503） |
+| 2 | `22d33254dc0531d40ba7dd9c8b2b29c1aaa31297` | `4cb53096c81421f56ac0f9038432d67a04656bf9d17ff02da72164fd036d939c` | `4734399a954d8ebb0f709eed84bbf4c2614f0bed466442310d5f8444c44f2277` | APPROVED_WITH_RISK |
+
+- 主審確認：合法 `connection` 2,640 組逐位元組一致；576 組寫入失敗維持 200、回應／扣額度／RPC 順序一致；152 組修復成功符合「neutral、passed 改 none」。
+- APPROVED_WITH_RISK 的風險接受：**尚未取得 Eric 明說**。
+- 殘餘：P2（既有）Game 狀態或關係列的 RPC 直接拒絕 Promise 時兩版都會在扣額度後中斷回覆；P2 修復回合的 `overstep` 計入封鎖（歷史 5 筆壞值都是 `safe`）；P3 以錯誤訊息字串辨認寫入衝突，特定情況少記一筆寫入失敗事件；P3 `tools/practice-agency-eval` 回放工具與 `practice-score-premise-eval` 的報表會把修復算成解析成功，重跑時要另計修復率。
+
+---
+
 ## 照 Bruce 2027-01-01 回覆改：分數那幾題
 
 - 分支 `claude/practice-bruce-scoring`，從 `main` `828407f49` 開。依據：`~/work/vibesync-review-archive/2026-12-30-practice-heat-reference/Bruce的回覆-20270101.md` 第一節 1–4 題與第二節「待補怎麼記」。R2（分數、migration），要送跨家族主審。沒有改 App、沒有新增模型呼叫、沒有套 migration。
