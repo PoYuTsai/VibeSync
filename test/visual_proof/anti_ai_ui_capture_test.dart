@@ -172,7 +172,7 @@ PartnerAggregateView _agg({
       latestHeat: heat,
       totalRounds: heat == null ? 0 : 3,
       totalMessages: 0,
-      lastInteraction: DateTime.now().subtract(Duration(days: daysAgo)),
+      lastInteraction: kProofNow.subtract(Duration(days: daysAgo)),
     );
 
 class _PartnerHomeProof extends StatelessWidget {
@@ -407,7 +407,7 @@ void main() {
   }
   setUpAll(_loadFonts);
 
-  testWidgets('anti-ai-ui home populated', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui home populated', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       final partners = [
@@ -471,7 +471,7 @@ void main() {
     }
   });
 
-  testWidgets('anti-ai-ui home empty', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui home empty', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       await pumpAndCapture(
@@ -495,7 +495,7 @@ void main() {
   });
 
   // 空態第二屏（夥伴稿 3）：兩張卡之後接著流，得先捲下去才拍得到完整空態。
-  testWidgets('anti-ai-ui home empty page 2', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui home empty page 2', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       await pumpAndCapture(
@@ -526,7 +526,7 @@ void main() {
   });
 
   // 起步清單完成後：空態退回單頁，Sydney 也回到原本置中的 h340。
-  testWidgets('anti-ai-ui home empty single page', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui home empty single page', (tester) async {
     await pumpAndCapture(
       tester,
       child: ProviderScope(
@@ -564,7 +564,7 @@ void main() {
     );
   });
 
-  testWidgets('anti-ai-ui add partner', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui add partner', (tester) async {
     await pumpAndCapture(
       tester,
       child: ProviderScope(
@@ -579,7 +579,7 @@ void main() {
     );
   });
 
-  testWidgets('anti-ai-ui learning hero', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui learning hero', (tester) async {
     await tester.binding.setSurfaceSize(kPhone);
     final rootKey = GlobalKey();
     await tester.pumpWidget(
@@ -623,7 +623,7 @@ void main() {
     await tester.binding.setSurfaceSize(null);
   });
 
-  testWidgets('anti-ai-ui collection', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui collection', (tester) async {
     await pumpAndCapture(
       tester,
       rasterDecodeWait: const Duration(milliseconds: 700),
@@ -658,7 +658,7 @@ void main() {
     );
   });
 
-  testWidgets('anti-ai-ui practice opening', (tester) async {
+  testWidgetsAtProofNow('anti-ai-ui practice opening', (tester) async {
     await pumpAndCapture(
       tester,
       rasterDecodeWait: const Duration(milliseconds: 700),
