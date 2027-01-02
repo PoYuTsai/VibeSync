@@ -297,8 +297,12 @@ void main() {
     );
     // 「幾天前」照固定時鐘算（issue #202）：假資料預設是 5 天前。假資料跟卡片的時鐘對不上的話，
     // 這裡會變成時分或日期。
-    expect(find.textContaining('5天前'), findsWidgets);
-    debugDefaultTargetPlatformOverride = null;
+    // 斷言沒過也要把平台覆寫還原，不然會帶到下一支測試。
+    try {
+      expect(find.textContaining('5天前'), findsWidgets);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgetsAtProofNow(
