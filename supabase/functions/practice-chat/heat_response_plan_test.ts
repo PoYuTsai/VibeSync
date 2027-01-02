@@ -11,6 +11,7 @@ import { agencyProfileFor } from "./agency_profile.ts";
 import { buildAcquaintanceOrigin } from "./acquaintance_origin.ts";
 import {
   BIG_NEWS_LINE,
+  DICE,
   HEAT_ASK_LET_GO_LINE,
   HEAT_FEELING_TITLE,
   HEAT_ONE_BUBBLE_LINE,
@@ -421,7 +422,7 @@ Deno.test("次數照骰子表：同一輪重送擲出來一樣；每位角色擲
     assertEquals(planOf(once), planOf(again));
     assertEquals(system(once), system(again));
   }
-  // 每位角色擲 240 句不同的話（都是平常的一句）：擲中比例貼著骰子表（24 格裡的格數）。
+  // 每位角色擲 240 句不同的話（都是平常的一句）：擲中比例貼著骰子表（20 格裡的格數）。
   const SAYS = Array.from(
     { length: 240 },
     (_, i) => `後來我都改搭 ${i} 號公車了`,
@@ -446,7 +447,7 @@ Deno.test("次數照骰子表：同一輪重送擲出來一樣；每位角色擲
       const g = groups[key] ??= {
         rolls: 0,
         hits: 0,
-        want: (slots[0] + (rare ? slots[1] >> 1 : slots[1])) / 24,
+        want: (slots[0] + (rare ? slots[1] >> 1 : slots[1])) / DICE,
       };
       for (const him of SAYS) {
         const b = bundle(talk(him), id, { temperatureScore: heat });
@@ -578,11 +579,12 @@ Deno.test("每 10 輪有機會多說一句的次數：剛開始 0 次；三階�
       }
     }
   }
-  // 這一份假設下實際量到的數字（改了骰子或條件，這裡會先知道）。
+  // 這一份假設下實際量到的數字（改了骰子或條件，這裡會先知道）。24 格時是 0.61／1.02／1.27、
+  // 1.03／1.67／1.59、1.47／1.83／1.73；Bruce 2027-01-01 改成 20 格後重量。
   assertEquals(JSON.parse(report), {
-    1: { quiet: 0.61, middle: 1.02, active: 1.27 },
-    2: { quiet: 1.03, middle: 1.67, active: 1.59 },
-    3: { quiet: 1.47, middle: 1.83, active: 1.73 },
+    1: { quiet: 0.59, middle: 1.44, active: 1.54 },
+    2: { quiet: 1.2, middle: 2.13, active: 1.91 },
+    3: { quiet: 1.69, middle: 2.31, active: 2.1 },
   });
 });
 

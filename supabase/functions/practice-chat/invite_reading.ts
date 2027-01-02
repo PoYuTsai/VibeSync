@@ -4,6 +4,10 @@
 // 另外認，只給兩個地方用：她自己這一輪怎麼回，以及她已經說不要之後，教練的字能不能端出去。
 // （規格 PR 5 先帶進前一半；教練那一半的函式在 PR 8 才加進這個檔，其餘內容與 Bruce 的參考
 // 實作逐字相同。）
+// Bruce 2027-01-01 的裁決之後，有幾處跟參考實作不同了，都標著「Bruce 2027-01-01 第 N 題」：
+// 她開口約的條件（否定的字、要有兩個人的事）、「我改變主意了」、
+// 「當朋友就好／我有男朋友了／沒興趣」。每一處都只會讓拒絕更不容易解除、更容易記下，
+// 不會比參考實作寬。
 import { latestAssistantShowsHostility } from "./conversation_signals.ts";
 import {
   type PracticeInviteLevel,
@@ -129,6 +133,17 @@ const ANOTHER_PLAN_RE =
 /** 明說不想見面。「不想跟前男友見面」「這麼快見面有點怪」不算。 */
 const NO_MEETING_RE =
   /(不(太|是很|怎麼)?想|不要|沒有?想|沒有要|沒打算|不打算|不考慮)(現在|先|跟你|跟妳|和你|和妳)?(見面|碰面|約會)|不(太|是很|怎麼)?想(跟|和)[你妳](出去|見)|不(跟|見|約)網友|(就|只想)(純)?聊天就好|就聊天(就好|吧)|(不要|別|不用)(再|一直|老是)+(約(?=我?(出去|出來|見面|吃飯|了|啦|喔|耶|欸|,|$))|問我(要不要)?(出去|見面))|不(會|可能)(跟|和)[你妳](見面|出去|約會)/u;
+/**
+ * （Bruce 2027-01-01 第 6 題）「我們還是當朋友就好」「我有男朋友了」：記成這一場先不約，跟
+ * 「還不想見面」同一種（`declined`）。「我有男朋友的時候」「我有男朋友了嗎」不算。
+ */
+const JUST_FRIENDS_RE =
+  /(當|做)(個)?(普通)?朋友就好|(^|,)(可是|但是|但|不過)?我(已經|現在)?有男(朋)?友了?(?=$|[,啦喔耶欸啊])/u;
+/**
+ * （同一題）「沒興趣」整句就這幾個字才算，而且只在回他的邀約時才算（`herAnswerToHim`）；
+ * 「對電影沒興趣」講的是電影。
+ */
+const NO_INTEREST_RE = /(^|,)我?沒有?(什麼)?興趣(?=$|[,啦喔耶欸吧啊了])/u;
 const NOT_NOW_RE =
   /太快|太急|先聊|再說|再看|看看|看情況|不(太)?熟|才剛(認識|聊)|不急|考慮|想想|不方便|沒空|沒辦法|(很|太|好|超)忙|要(加班|上班|值班|回家|忙)|有(事|約)|改天|下次|之後/u;
 const FLAT_NO_RE =
@@ -142,7 +157,10 @@ export function herInviteAnswer(reply: string): InviteAnswer {
       !ONLY_IF_RE.test(said))
   ) return "never";
   if (ANOTHER_TIME_RE.test(said)) return "another_time";
-  if (NO_MEETING_RE.test(said) && !ONLY_IF_RE.test(said)) return "declined";
+  if (
+    (NO_MEETING_RE.test(said) || JUST_FRIENDS_RE.test(said)) &&
+    !ONLY_IF_RE.test(said)
+  ) return "declined";
   if (ANOTHER_PLAN_RE.test(said)) return "another_plan";
   if (FLAT_NO_RE.test(said)) return "flat_no";
   return NOT_NOW_RE.test(said) ? "not_now" : "none";
@@ -153,11 +171,37 @@ const REFUSALS: readonly InviteAnswer[] = ["never", "declined", "flat_no"];
 /** 「為什麼一定要見面」是在推，不是在約。 */
 const WHY_MEET_RE = /為什麼|為何|幹嘛|一定要/u;
 
+/**
+ * （Bruce 2027-01-01 第 7 題）她那一則裡有這些否定的字，就不算她開口約；看不準就當她還不想。
+ * Bruce 點名的四個：不要、不想、不適合、誰要。清單裡另外三句要靠的三個：不太好（「我們一起
+ * 吃飯不太好吧」）、沒有要（「我們沒有要一起去吧」）、沒有興趣（「我沒有興趣跟你一起去逛街」）。
+ * 前面擋掉的是同樣幾個字、意思卻是在問的：要不要、想不想、適不適合、有沒有要、有沒有興趣。
+ * 「一則」＝她用換行隔開的一個泡泡（先去掉空白）。
+ */
+export const HER_NEGATION_RE =
+  /(?<!要)不要|(?<!想)不(太|是很|怎麼)?想|(?<!適)不(太)?適合|誰要|不太好|(?<!有)沒有?要|(?<!有)沒有?(什麼)?興趣/u;
+
+/**
+ * （同一題：「你出門記得帶行動電源」這種無關的話）她開口約，那一則裡要明白有兩個人的事：
+ * 一起、我們、「跟／和／陪／找／帶／載／接／請」接「我／你／妳」、約、見（見面、禮拜六見）、
+ * 碰面、出來、要不要、想不想；或是「禮拜六去喝咖啡？」這種有時間、有要去做的事、又在問的
+ * （`TIME_AND_PLAN_RE`）。沒有這些字的（「你下來嗎」「來我家吧」）寧可漏掉。
+ */
+const HER_INVITE_CUE_RE =
+  /一起|我們|(跟|和|陪|找|帶|載|接|請)[我你妳]|約|見|碰面|出來|要不要|想不想/u;
+
+const saysItAsHerInvite = (bubble: string): boolean => {
+  const said = compact(bubble);
+  return !HER_NEGATION_RE.test(said) &&
+    (HER_INVITE_CUE_RE.test(said) || TIME_AND_PLAN_RE.test(said));
+};
+
 /** 她這一則自己在約他（「不然禮拜六一起去吃？」）。 */
 export function sheInvites(reply: string): boolean {
   return reply.split("\n").some((bubble) =>
-    (inviteLevelInContext(bubble) !== "none" && !WHY_MEET_RE.test(bubble)) ||
-    /[你妳]要不要(也)?(一起|來|跟我)/u.test(bubble)
+    saysItAsHerInvite(bubble) &&
+    ((inviteLevelInContext(bubble) !== "none" && !WHY_MEET_RE.test(bubble)) ||
+      /[你妳]要不要(也)?(一起|來|跟我)/u.test(bubble))
   ) && !REFUSALS.includes(herInviteAnswer(reply));
 }
 
@@ -171,14 +215,30 @@ export function changesToPrivatePlan(his: string, her: string): boolean {
     !PRIVATE_PLAN_RE.test(compact(her));
 }
 
-/** 她明白說見面可以了：「其實見面也可以啦」「我改變主意了」。 */
-const MIND_CHANGED_RE =
-  /改變(心意|主意|想法)|(?<!不|不太|沒|別|不要|先不)(見面|見個面|碰面|出去(走走|逛逛|吃飯|吃東西|喝咖啡|玩)?|約會)(其實|好像|應該)?(也|還)?((?<!不)可以|好啊|不錯|沒關係|ok|(?<!不)行(啊|啦|喔))|(?<!不|沒|不太)(想|來)(跟|和)?[你妳]?(見|碰)(個|一)?面/iu;
+/** 她明白說見面可以了：「其實見面也可以啦」。 */
+const MEETING_IS_FINE_RE =
+  /(?<!不|不太|沒|別|不要|先不)(見面|見個面|碰面|出去(走走|逛逛|吃飯|吃東西|喝咖啡|玩)?|約會)(其實|好像|應該)?(也|還)?((?<!不)可以|好啊|不錯|沒關係|ok|(?<!不)行(啊|啦|喔))|(?<!不|沒|不太)(想|來)(跟|和)?[你妳]?(見|碰)(個|一)?面/iu;
+/**
+ * 「我改變主意了」沒說是哪件事（清單的「我改變主意了，頭髮留長比較好整理」）：只有他上一句
+ * 真的在約、她整則除了這一句就只有一聲好（`PLAIN_YES_RE`），才當成在說見面。後面還接了別的
+ * 話就看不準，當她還不想。
+ */
+const MIND_CHANGED_RE = /^(好啦|其實)?我?改變(心意|主意|想法)了?[啦喔耶欸]?$/u;
+const MIND_CHANGE_WORDS_RE = /改變(心意|主意|想法)/u;
 const PLAIN_YES_RE =
   /^(好+(啊|呀|喔|欸|哇|的)?|可以(啊|呀|喔|欸)?|走(啊|吧)|沒問題|來(啊|吧)|ok(啊)?)(?=,|$|[!?])/iu;
+/**
+ * （這一張新增的幾條路共用）他那一則超過這麼多字就不拿去認是不是在約：認他在約的那一支在
+ * 很長又重複的字上很慢（`SHARE_CONTENT_CLAUSE`），新增的路不再多跑它一次。真的在約的句子
+ * 沒有這麼長；超過的當作看不準——不解除、不多記，跟沒有這幾條新規則時一樣。
+ */
+export const HIS_INVITE_READ_MAX_CHARS = 100;
+
+const isTalking = (clause: string): boolean =>
+  !/跟(?![你妳])|[?嗎]$/u.test(clause);
 
 /**
- * 她願意見面了：自己開口約、明白說可以，或他約了、她直接說好。只有這三種才解除前面的「不要」；
+ * 她願意見面了：自己開口約、明白說可以，或他約了、她直接說好。只有這三種才解除這一場的「不要」；
  * 分數變高、她後來客氣、換了模式都不算。
  */
 export function sheOpensUp(
@@ -188,17 +248,54 @@ export function sheOpensUp(
   if (REFUSALS.includes(herInviteAnswer(reply))) return false;
   if (sheInvites(reply)) return true;
   const said = herOwnWords(reply);
-  if (
-    said.split(",").some((clause) =>
-      !/跟(?![你妳])|[?嗎]$/u.test(clause) && MIND_CHANGED_RE.test(clause)
-    )
-  ) return true;
+  const clauses = said.split(",").filter(isTalking);
+  if (clauses.some((clause) => MEETING_IS_FINE_RE.test(clause))) return true;
   const his = userTurnsOf(turns).at(-1);
+  // 他上一句真的在約（用的是認他在約的同一支 `inviteLevelInContext`），而且沒有把她答應的事
+  // 改成去他家、過夜。整個函式最多只認一次（認他在約的那一支在很長又重複的字上很慢）。
+  let asked: boolean | undefined;
+  const heAsked = (): boolean =>
+    asked ??= his !== undefined &&
+      inviteLevelInContext(his.text, his.her) !== "none" &&
+      !changesToPrivatePlan(his.text, his.her);
+  // 「改變主意」以前不看他那一句就直接算她願意；這一張改成要他在約。所以她這一則只要提到
+  // 改變主意、他那一則又太長，就不去認他是不是在約，當作看不準（這類回覆不會比以前慢）。
+  if (
+    MIND_CHANGE_WORDS_RE.test(said) && his !== undefined &&
+    his.text.length > HIS_INVITE_READ_MAX_CHARS
+  ) return false;
+  const all = said.split(",").filter((clause) => clause !== "");
+  if (
+    all.some((clause) => MIND_CHANGED_RE.test(clause)) &&
+    all.every((clause) =>
+      MIND_CHANGED_RE.test(clause) || PLAIN_YES_RE.test(clause)
+    ) && heAsked()
+  ) return true;
   // 「好啊 那你想聊什麼」不是答應見面。
-  return his !== undefined && PLAIN_YES_RE.test(said) && !/聊/u.test(said) &&
-    herInviteAnswer(reply) !== "not_now" &&
-    inviteLevelInContext(his.text, his.her) !== "none" &&
-    !changesToPrivatePlan(his.text, his.her);
+  return PLAIN_YES_RE.test(said) && !/聊/u.test(said) &&
+    herInviteAnswer(reply) !== "not_now" && heAsked();
+}
+
+/**
+ * （Bruce 2027-01-01 第 6 題）連同他上一句一起看她怎麼回：他上一句真的在約、她回「沒興趣」，
+ * 記成這一場先不約（`declined`）。平常聊天的「沒興趣」、「我對電影沒興趣」照 `herInviteAnswer`
+ * 原本的結果。她說了以後也不要、或自己給了別的時間地點的，也照原本的。
+ */
+export function herAnswerToHim(
+  turns: readonly PracticeTurn[],
+  reply: string,
+): InviteAnswer {
+  const answer = herInviteAnswer(reply);
+  if (answer !== "none" && answer !== "not_now" && answer !== "flat_no") {
+    return answer;
+  }
+  const said = herOwnWords(reply);
+  if (!NO_INTEREST_RE.test(said) || ONLY_IF_RE.test(said)) return answer;
+  const his = userTurnsOf(turns).at(-1);
+  return his !== undefined && his.text.length <= HIS_INVITE_READ_MAX_CHARS &&
+      inviteLevelInContext(his.text, his.her) !== "none"
+    ? "declined"
+    : answer;
 }
 
 /**

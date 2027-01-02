@@ -757,20 +757,36 @@ function isSmallSlip(c: TurnClassification): boolean {
 }
 
 /**
- * heat-scoring-v1：這一輪判完之後，小失誤還有幾分沒補回來。小失誤扣幾分記幾分，加幾分抵
- * 幾分，0 分不動，最多記 `HEAT_REFILL_MAX`；大的失誤一分都不記，也把之前沒補完的清掉，
- * 只能照越熱越難升慢慢來。`judgement` 要是這一輪最後定下來的那一份（打折、前提閘門之後）。
+ * 這一輪對待補做什麼，跟分數同一筆送給 `update_practice_learning_state_v3`：
+ * - `keep`：不計分的那一句（`setAside`）不動，判定順手寫她不高興也不清掉（規格 PR 6）。
+ * - `clear`：大的失誤一度都不記，也把之前沒補完的清掉，只能照越熱越難升慢慢來。
+ * - `track`：其餘（小失誤、平常的一句）照帳本上溫度實際動了幾度記。
+ */
+export type HeatRefillRule = "track" | "keep" | "clear";
+
+export function heatRefillRuleFor(c: TurnClassification): HeatRefillRule {
+  if (c.setAside) return "keep";
+  return isSmallSlip(c) ? "track" : "clear";
+}
+
+/**
+ * heat-scoring-v1：這一輪寫完之後，小失誤還有幾度沒補回來。照**實際少掉的度數**記（Bruce
+ * 2027-01-01：規格是「補回原本的溫度」）：`moved`＝帳本上的溫度這一輪實際動了幾度（寫完減
+ * 寫之前），不是判定扣幾分。2 度被扣 4 分只少 2 度就記 2；0 度沒掉分就不留待補。實際升幾度
+ * 抵幾度，沒動就不動，最多記 `HEAT_REFILL_MAX`。
  *
- * 不計分的那一句（`setAside`）不動：判定順手寫她不高興也不清掉（規格 PR 6）。
+ * 真正寫進帳本的數字是資料庫那支函式自己照同一條式子、用它寫入的分數算的；這裡是同一條式子
+ * 的另一份，給寫入後核對與測試用。
  */
 export function nextHeatRefill(
   previous: number,
-  judgement: Pick<LearningJudgement, "delta" | "classification">,
+  rule: HeatRefillRule,
+  moved: number,
 ): number {
   const carried = heatRefillFromStored(previous) ?? 0;
-  if (judgement.classification.setAside) return carried;
-  if (!isSmallSlip(judgement.classification)) return 0;
-  return Math.min(HEAT_REFILL_MAX, Math.max(0, carried - judgement.delta));
+  if (rule === "keep") return carried;
+  if (rule === "clear") return 0;
+  return Math.min(HEAT_REFILL_MAX, Math.max(0, carried - moved));
 }
 
 /**

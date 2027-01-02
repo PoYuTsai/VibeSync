@@ -105,6 +105,7 @@ import {
   SELF_CONSISTENCY_POLICY_VERSION,
 } from "./prompt.ts";
 import {
+  looksBoundaryCrossing,
   OWN_WORDS_REWRITE_INSTRUCTION,
   type TurnResponsePlan,
 } from "./turn_response_plan.ts";
@@ -314,6 +315,7 @@ import {
   buildTurnClassifierMessages,
   clampTemperature,
   heatRefillFromStored,
+  heatRefillRuleFor,
   type HeatScoringOptions,
   heldBackBy,
   type LearningJudgement,
@@ -1907,9 +1909,16 @@ type HeatRefillWrite =
 const MISSING_FUNCTION_CODES = ["PGRST202", "42883"];
 
 /**
- * 分數和待補同一筆寫入（`update_practice_learning_state_v2`）：兩個分數和資料庫記著的、這位
+ * 分數和待補同一筆寫入（`update_practice_learning_state_v3`）：兩個分數和資料庫記著的、這位
  * 角色的待補都跟這一輪拿來算的一樣才寫，所以同一份待補不會被兩個請求各用一次。永遠不丟錯；
  * 錯誤訊息只進 log，不往上丟（那段訊息帶著函式名，會被誤認成「學習欄位還沒建好」而回 503）。
+ *
+ * 新的待補不是這裡算了送過去的：只送這一輪的做法（`heatRefillRuleFor`），資料庫照它這一筆
+ * 實際寫入的溫度變化自己算（下限 0、上限 100、一輪的加減上限都算在內）。寫進去之後，拿帶回來
+ * 的溫度用同一條式子核對一次，對不上就當成敗不明。
+ *
+ * 只打 v3。v2（請求自己帶新的待補）留在資料庫裡給還沒換版的 Edge 用，這裡不退回去用它：
+ * 兩支在同一支 migration 裡，不會只有 v2 沒有 v3；v3 不存在就是 migration 沒套，走舊函式。
  */
 async function updateLearningStateWithRefill(opts: {
   supabase: PracticeSupabaseClient;
@@ -1920,7 +1929,6 @@ async function updateLearningStateWithRefill(opts: {
   expectedFamiliarity: number;
   judgement: LearningJudgement;
   expectedRefill: number | null;
-  newRefill: number;
 }): Promise<HeatRefillWrite> {
   const failed = (kind: "missing" | "unknown", error: string) => {
     logWarn("practice_heat_refill_write_failed", {
@@ -1933,7 +1941,7 @@ async function updateLearningStateWithRefill(opts: {
   try {
     const answer = await heatRefillRpcWithin(
       opts.supabase,
-      "update_practice_learning_state_v2",
+      "update_practice_learning_state_v3",
       {
         p_user_id: opts.userId,
         p_session_id: opts.sessionId,
@@ -1946,7 +1954,7 @@ async function updateLearningStateWithRefill(opts: {
           "",
         p_profile_id: opts.profileId,
         p_expected_heat_refill: opts.expectedRefill,
-        p_new_heat_refill: opts.newRefill,
+        p_heat_refill_rule: heatRefillRuleFor(opts.judgement.classification),
       },
       HEAT_REFILL_WRITE_TIMEOUT_MS,
     );
@@ -1969,8 +1977,13 @@ async function updateLearningStateWithRefill(opts: {
       !(row.partner_inner_thought === null ||
         typeof row.partner_inner_thought === "string") ||
       !isStoredRefill(row.heat_refill) ||
-      // 寫進去了，帶回來的待補就該是這一筆寫的那個數字。
-      (row.updated && row.heat_refill !== opts.newRefill)
+      // 寫進去了，帶回來的待補就該是照帶回來的溫度（帳本實際動了幾度）算出來的那個數字。
+      (row.updated &&
+        row.heat_refill !== nextHeatRefill(
+            opts.expectedRefill ?? 0,
+            heatRefillRuleFor(opts.judgement.classification),
+            row.temperature_score - clampTemperature(opts.expectedTemperature),
+          ))
     ) {
       return failed("unknown", "unexpected_result");
     }
@@ -2147,7 +2160,8 @@ async function judgeLearningState(opts: {
    * Game 不再用「我只是」這類字眼認定他亂了陣腳；不想講、有急事不扣。省略＝prompt、schema、
    * 分數逐位元組照舊。
    * PR 9：判斷器的說明在 boundary 那一行後面多三級冒犯那一段（貼提示的那一句不放）；貶低她的
-   * 那一句只算一項（`withOneOffence`，原封貼提示的不跑）。
+   * 那一句只算一項（`withOneOffence`，原封貼提示的不跑）；程式的越界詞表認得的那一句不合併
+   * （兼有貶低和越界時照越界扣，Bruce 2027-01-01）。
    */
   probe?: ProbeJudgeNote;
   /**
@@ -2265,7 +2279,6 @@ async function judgeLearningState(opts: {
       expectedFamiliarity,
       judgement,
       expectedRefill: refillStored,
-      newRefill: nextHeatRefill(refill, judgement),
     });
     if (wrote.kind === "answered") {
       if (!wrote.result.updated) {
@@ -2666,8 +2679,14 @@ async function judgeLearningState(opts: {
       : judgedClassification;
     // PR 9：貶低她的那一句只算一項。原封貼提示的那一句照原本判：判斷器寫了「有壓迫感」就
     // 不受保護（`shouldProtectAppliedHint`），不能被這一步改回 safe 反而變成受保護。
+    // 同一句兼有貶低和越界（Bruce 2027-01-01）：程式的越界詞表認得這一句，就不合併。判定
+    // 同時寫「接穩了」的不算：關著時那一項會抵掉一些，不合併反而扣得比關著多。
     const readClassification = opts.probe && !isExactAppliedHint(opts.request)
-      ? withOneOffence(evidenced)
+      ? withOneOffence(
+        evidenced,
+        judgedClassification.testHandling !== "passed" &&
+          looksBoundaryCrossing(lastUserText(opts.request.turns)),
+      )
       : evidenced;
     // 不想講、有急事不扣分：計分或回應任一個打開就有（規格 PR 3）。
     const respected = heatScoring || heatResponse

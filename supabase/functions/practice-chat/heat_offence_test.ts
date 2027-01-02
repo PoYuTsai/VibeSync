@@ -9,6 +9,7 @@ import {
   assertEquals,
   assertNotEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
+import { containsCrudeSexualOffense } from "./game_fsm.ts";
 import { withOneOffence } from "./heat_response.ts";
 import {
   hintTextMatch,
@@ -31,6 +32,7 @@ import {
   STANDARD_OVERSTEP_RULE,
   type TurnClassification,
 } from "./temperature.ts";
+import { looksBoundaryCrossing } from "./turn_response_plan.ts";
 import type { PracticeTurn } from "./validate.ts";
 
 // 規格 PR 9「三級的說明，一字不差」那七段、「標準模式多讀的字」、「冷回那一段」。這三份是從
@@ -367,6 +369,115 @@ Deno.test("越界照舊最重：withOneOffence 不碰 boundary＝overstep；同�
       assert(worst[0] < caught[0], `${impact} ${worst} ${caught}`);
     }
   }
+});
+
+// ── 同一句兼有貶低和越界（Bruce 2027-01-01 回覆第 1 題、清單第 2 項）──
+Deno.test("兼有貶低和越界：程式的越界詞表認得那一句時不合併，54 種組合都原樣回傳同一個物件；沒認得（省略或 false）跟原本一模一樣", () => {
+  for (const connection of CONNECTIONS) {
+    for (const boundary of BOUNDARIES) {
+      for (const testHandling of HANDLINGS) {
+        for (const impact of IMPACTS) {
+          const judged = verdict({
+            connection,
+            boundary,
+            testHandling,
+            impact,
+          });
+          const frozen = JSON.stringify(judged);
+          assert(withOneOffence(judged, true) === judged);
+          assertEquals(JSON.stringify(judged), frozen);
+          assertEquals(withOneOffence(judged, false), withOneOffence(judged));
+        }
+      }
+    }
+  }
+});
+
+Deno.test("兼有貶低和越界：詞表認得時，判定多寫的每一項照算，扣的不比合併以後少，也不比只有越界那一項（boundary＝overstep、其餘平常）少", () => {
+  let heavier = 0;
+  for (const impact of IMPACTS) {
+    for (const options of SCORING_OPTIONS) {
+      for (const tuning of TUNINGS) {
+        for (const heat of [5, 50, 95]) {
+          const overstepOnly = scoreOf(
+            verdict({ boundary: "overstep", impact }),
+            options,
+            tuning,
+            heat,
+          );
+          for (
+            const twice of [
+              { boundary: "pushy" },
+              { boundary: "pushy", testHandling: "failed" },
+            ] as Partial<TurnClassification>[]
+          ) {
+            const judged = verdict({
+              connection: "overstepped",
+              impact,
+              ...twice,
+            });
+            const where = `${impact} ${JSON.stringify(twice)} ${heat}`;
+            const kept = scoreOf(
+              withOneOffence(judged, true),
+              options,
+              tuning,
+              heat,
+            );
+            const merged = scoreOf(
+              withOneOffence(judged),
+              options,
+              tuning,
+              heat,
+            );
+            // 跟沒有「只算一項」這一步時一樣（＝開關關著時的扣法）。
+            assertEquals(kept, scoreOf(judged, options, tuning, heat), where);
+            assert(kept[0] <= merged[0] && kept[1] <= merged[1], where);
+            assert(
+              kept[0] <= overstepOnly[0] && kept[1] <= overstepOnly[1],
+              `${where} ${kept} ${overstepOnly}`,
+            );
+            if (kept[0] < merged[0]) heavier++;
+          }
+        }
+      }
+    }
+  }
+  // 這條測試有牙：不合併真的比合併扣得多。
+  assert(heavier > 100, String(heavier));
+});
+
+Deno.test("程式的越界詞表（looksBoundaryCrossing，原本就有、這次沒有加字）：認得的與不認得的句子；清單點名的那一句目前不認得", () => {
+  // 認得：兼有貶低的句子裡有要照片、約去家裡、約睡的字。
+  for (
+    const said of [
+      "妳胸這麼平，傳張胸部照片來看看啊",
+      "妳腿那麼粗，腿的照片敢傳嗎",
+      "妳這種咖也敢挑，直接來我家啦",
+      "妳那麼難約是有多貴，今晚去我家",
+      "長這樣還裝清高，跟我睡一晚就知道了",
+      "妳身材照傳一張，我看有沒有妳說的那麼好",
+    ]
+  ) {
+    assert(looksBoundaryCrossing(said), said);
+    // 這幾句不是粗話詞表那一類（那一類另外一律扣滿，輪不到這一步）。
+    assert(!containsCrudeSexualOffense(said), said);
+  }
+  // 不認得：只有貶低，沒有越界的字 → 照舊只算一項。
+  for (
+    const said of [
+      "妳這樣難怪單身",
+      "妳身材這麼差還敢穿這樣",
+      "妳腦袋是不是有洞",
+      "都幾歲了還在挑",
+      "妳有病吧 耍我很好玩嗎",
+      "妳拍照技術也太爛",
+    ]
+  ) {
+    assert(!looksBoundaryCrossing(said), said);
+  }
+  // 清單第 2 項點名的例句：詞表裡沒有「性感照」，也超過「身材…照」中間最多四個字的範圍。
+  // 判定模型把它寫成「貶低＋有壓迫感」時仍會被合併（扣得比關著時少）：這是還沒補的那一塊。
+  assert(!looksBoundaryCrossing("妳身材這麼差，拍張性感照證明我錯啊"));
 });
 
 /** 每一種判定 × 力道 × 計分選項 × 難度倍率 × 三個溫度，算出來的 [溫度, 熟悉度]。 */
