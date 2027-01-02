@@ -15,6 +15,7 @@
 // 帳號，它的留言連同底下的、它給你的回覆就地拿掉；貼文的作者被靜音時貼文照樣顯示（同 server
 // 用連結打開），回覆框換成不能留言的那一行。回覆框正在回的那一則被拿掉時不再回它，框裡的字
 // 留著；「還沒有人留言」照拿掉之後留言樹畫得出來的算（預審 P2-1、P3-4）。
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -282,7 +283,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     final text = circleReplyText(_draft.text);
     if (text == null || _busy || owner == null) return;
     final quota = ref.read(practiceCircleRepliesProvider).effectiveQuota;
-    if (quota != null && quota.exhaustedAt(DateTime.now())) return;
+    if (quota != null && quota.exhaustedAt(clock.now())) return;
     // 按下送出時回的是哪一則（問同意的期間可能被拿掉）。
     final target = _target;
     setState(() => _busy = true);
@@ -473,7 +474,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
       targetName: _target?.name,
       onClearTarget: () => setState(() => _target = null),
       quota: replies.owner == owner ? replies.effectiveQuota : null,
-      now: DateTime.now(),
+      now: clock.now(),
       busy: _busy,
       onSend: () => _send(detail, owner),
     );
@@ -539,7 +540,7 @@ class _ThreadBodyState extends ConsumerState<_ThreadBody> {
     // 留言」（預審 P3-4）。
     final hasAny = shown.placed.isNotEmpty;
     // 相對時間的基準取一次，整屏一致。
-    final now = DateTime.now();
+    final now = clock.now();
     // 這一串是哪個帳號讀的（[circleThreadViewFor] 只給目前帳號的）：按讚、私訊、「⋯」帶著它，換了帳號就不做
     // （#243）。
     final owner = visible.owner;

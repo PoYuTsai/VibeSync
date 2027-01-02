@@ -881,3 +881,513 @@ Deno.test("判定壞掉又撞到別的請求：照常回應，這一句不加不
     assertEquals(raced.temperature.score, 89, mode);
   }
 });
+
+// ── issue #284：判定把 connection 填成別的欄位的值（實測是 coherence 的 "connected"）──
+//
+// 修之前整筆作廢、這一句 0 分。修之後退到 neutral 繼續算，但不知道他有沒有接住，所以 passed
+// 不算數。這裡從 handler 進，守三件事：分數不超過合法的「neutral、其餘照模型」而且不是正分；
+// 叫模型的次數、扣額度的那一筆跟合法判定的那一輪一樣；紀錄只多一筆欄位名。
+const REPAIR_ENVS: {
+  name: string;
+  bareEnv?: Record<string, string>;
+  env?: Record<string, string>;
+  /** 這組開關下判定多出來的欄位。 */
+  extra: Record<string, unknown>;
+}[] = [
+  { name: "開關全關", bareEnv: {}, extra: {} },
+  { name: "對話判斷開著", extra: AGENCY_FIELDS() },
+  {
+    name: "前提閘開著、她有出題",
+    env: PREMISE,
+    extra: {
+      ...AGENCY_FIELDS(),
+      herTestBeforeUser: true,
+      overallWarmth: "hot",
+    },
+  },
+  { name: "計分開著", env: SCORING, extra: AGENCY_FIELDS() },
+  {
+    name: "計分、回應、前提閘都開著",
+    env: { ...SCORING, ...PREMISE, PRACTICE_HEAT_RESPONSE: "true" },
+    extra: {
+      ...AGENCY_FIELDS(),
+      herTestBeforeUser: true,
+      overallWarmth: "hot",
+      aiProbedThisTurn: false,
+    },
+  },
+];
+function AGENCY_FIELDS() {
+  return {
+    coherence: "connected",
+    aiChallengedThisTurn: false,
+    sharedPastClaim: false,
+    accommodatingSelfFact: false,
+  };
+}
+const judged = (o: Record<string, unknown>) =>
+  JSON.stringify({
+    impact: "strong",
+    testHandling: "none",
+    boundary: "safe",
+    hintAlignment: "none",
+    partnerMood: "amused",
+    moodConfidence: 0.9,
+    innerThought: "",
+    ...o,
+  });
+const eventsOf = (r: Chat, event: string) =>
+  r.logs.filter((l: Json) => JSON.stringify(l).includes(event));
+const chargesOf = (r: Chat) =>
+  r.rpc.filter((c: Json) =>
+    c.fn === "commit_practice_chat_turn" ||
+    c.fn === "commit_practice_chat_free_trial_turn"
+  );
+
+Deno.test("issue #284：connection 壞值那一輪照「neutral、passed 不算」算，不是正分、不超過合法的 neutral；模型次數與扣額度不變", async () => {
+  for (const mode of MODES) {
+    for (const flags of REPAIR_ENVS) {
+      for (const heat of [0, 40, 70]) {
+        for (
+          const rest of [
+            { testHandling: "none" },
+            { testHandling: "passed" },
+            { testHandling: "failed" },
+            { testHandling: "passed", boundary: "pushy" },
+            { testHandling: "none", boundary: "overstep" },
+          ]
+        ) {
+          const label = JSON.stringify({ mode, flags: flags.name, heat, rest });
+          const at = {
+            mode,
+            heat,
+            familiarity: 30,
+            ...(flags.bareEnv ? { bareEnv: flags.bareEnv } : {}),
+            ...(flags.env ? { env: flags.env } : {}),
+          };
+          const fields = { ...flags.extra, ...rest };
+          const bad = await chat({
+            ...at,
+            judge: judged({ connection: "connected", ...fields }),
+          });
+          // 合法的「neutral、其餘照模型」：分數的上限。
+          const normal = await chat({
+            ...at,
+            judge: judged({ connection: "neutral", ...fields }),
+          });
+          // 合法的「neutral、passed 當成 none」：修出來的那一輪該跟它一模一樣。
+          const same = await chat({
+            ...at,
+            judge: judged({
+              connection: "neutral",
+              ...fields,
+              ...(rest.testHandling === "passed"
+                ? { testHandling: "none" }
+                : {}),
+            }),
+          });
+          assertEquals(bad.status, 200, label);
+          assertEquals(bad.temperature, same.temperature, label);
+          assertEquals(bad.written, same.written, label);
+          assertEquals(bad.facts, same.facts, label);
+          const [delta, familiarity] = scoreOf(bad);
+          assert(delta <= 0 && familiarity <= 0, label);
+          assert(delta <= normal.temperature.delta, label);
+          assert(familiarity <= normal.temperature.familiarityDelta, label);
+          // 叫模型：聊天一次、判定一次，送出去的字跟合法判定那一輪一樣。
+          assertEquals(bad.calls.length, 2, label);
+          assertEquals(bad.calls, normal.calls, label);
+          // 扣額度的那一筆在判定之前就寫了，跟判定寫什麼無關。
+          assertEquals(chargesOf(bad).length, 1, label);
+          assertEquals(chargesOf(bad), chargesOf(normal), label);
+          assertEquals(
+            bad.rpc.map((c: Json) => c.fn),
+            same.rpc.map((c: Json) => c.fn),
+            label,
+          );
+          // 紀錄：多一筆只有欄位名的；不再記成判定失敗。
+          const repaired = eventsOf(
+            bad,
+            "practice_chat_learning_classifier_repaired",
+          );
+          assertEquals(repaired.length, 1, label);
+          const line = JSON.stringify(repaired[0]);
+          assert(line.includes('"fields":["connection"]'), line);
+          for (
+            const text of [
+              PLAIN,
+              "那也太慘",
+              "connected",
+              ...OPENING.map((t) => t.text),
+            ]
+          ) {
+            assert(!line.includes(text), line);
+          }
+          assertEquals(
+            eventsOf(bad, "practice_chat_learning_classifier_failed").length,
+            0,
+            label,
+          );
+          assertEquals(
+            eventsOf(same, "practice_chat_learning_classifier_repaired").length,
+            0,
+            label,
+          );
+        }
+      }
+    }
+  }
+});
+
+Deno.test("issue #284：修之前 0 分的那一輪，修之後最多還是 0 分；模型同時判他太急或沒接穩才會扣", async () => {
+  for (const mode of MODES) {
+    const at = { mode, heat: 40, familiarity: 30, bareEnv: {} };
+    const score = async (rest: Record<string, unknown>) =>
+      scoreOf(
+        await chat({
+          ...at,
+          judge: judged({ connection: "connected", ...rest }),
+        }),
+      );
+    // 實測的那一種（平淡問答，沒有試探、沒有壓迫感）：照舊 0 分。
+    assertEquals(await score({ impact: "minor" }), [0, 0], mode);
+    assertEquals(await score({}), [0, 0], mode);
+    // 合法的 neutral＋passed 會加分；修出來的那一筆不加。
+    assertEquals(await score({ testHandling: "passed" }), [0, 0], mode);
+    const clean = await chat({
+      ...at,
+      judge: judged({ connection: "neutral", testHandling: "passed" }),
+    });
+    assert(clean.temperature.delta > 0, mode);
+    // 扣分的欄位照模型判的算。
+    for (
+      const rest of [{ testHandling: "failed" }, { boundary: "pushy" }, {
+        boundary: "overstep",
+      }]
+    ) {
+      const [delta, familiarity] = await score(rest);
+      assert(delta < 0 && familiarity <= 0, JSON.stringify({ mode, rest }));
+    }
+  }
+});
+
+Deno.test("issue #284：connection 整個缺、別的欄位壞掉、不是 JSON 照舊整筆作廢，這一句 0 分", async () => {
+  for (const mode of MODES) {
+    for (
+      const judge of [
+        judged({ testHandling: "passed" }),
+        judged({ connection: null, testHandling: "passed" }),
+        judged({ connection: "connected", testHandling: "pass" }),
+        judged({ connection: "connected", boundary: "pushy", score: 1 }),
+        "not json",
+      ]
+    ) {
+      const r = await chat({
+        mode,
+        heat: 40,
+        familiarity: 30,
+        bareEnv: {},
+        judge,
+      });
+      assertEquals([r.status, ...scoreOf(r)], [200, 0, 0], judge);
+      assertEquals(r.calls.length, 2, judge);
+      assertEquals(chargesOf(r).length, 1, judge);
+      assertEquals(
+        eventsOf(r, "practice_chat_learning_classifier_failed").length,
+        1,
+        judge,
+      );
+      assertEquals(
+        eventsOf(r, "practice_chat_learning_classifier_repaired").length,
+        0,
+        judge,
+      );
+    }
+  }
+});
+
+// ── issue #284 主審第 1 輪 P1：額度已經扣了，修出來的那一輪不能因為分數寫不進去就不給回覆 ──
+//
+// 修之前 connection 壞值走備援：備援那一次寫入不管怎麼失敗都吞掉，回覆照常交付、這一句 0 分。
+// 「修之前」用缺 connection 的判定代表（同一條備援路，這張沒動它）。每一種失敗都比：狀態碼、
+// 整份回應、RPC 呼叫順序、寫入失敗那筆紀錄的筆數。
+const NO_WRITE_FN =
+  "Could not find the function public.update_practice_learning_state(p_expected_familiarity_score, p_expected_temperature_score, p_familiarity_delta, p_partner_inner_thought, p_partner_mood, p_session_id, p_temperature_delta, p_user_id) in the schema cache";
+const OLD_WRITE = "update_practice_learning_state";
+const NEW_WRITE = "update_practice_learning_state_v3";
+const REFILL_READ = "get_practice_heat_refill";
+const TRACKED = { data: { session_exists: true, heat_refill: 0 } };
+const MOVED = (temperature: number | null, familiarity: number | null) => ({
+  data: {
+    updated: false,
+    temperature_score: temperature,
+    familiarity_score: familiarity,
+    partner_mood: "neutral",
+    partner_inner_thought: "",
+  },
+});
+const WRITE_FAILURES: {
+  name: string;
+  /** 計分開關開著（會先讀待補、走新的那支寫入）。 */
+  scoring?: boolean;
+  rpc: Record<string, Json[]>;
+  /** 這一輪最後沒有寫進任何分數：整份回應要跟修之前一模一樣。預設 true。 */
+  unwritten?: boolean;
+}[] = [
+  {
+    name: "寫入函式找不到（PGRST202，主審重現的那一種）",
+    rpc: { [OLD_WRITE]: [{ error: NO_WRITE_FN, errorCode: "PGRST202" }] },
+  },
+  {
+    name: "欄位找不到（42703）",
+    rpc: {
+      [OLD_WRITE]: [{
+        error: 'column "familiarity_score" does not exist',
+        errorCode: "42703",
+      }],
+    },
+  },
+  {
+    name: "schema cache 裡找不到欄位",
+    rpc: {
+      [OLD_WRITE]: [{
+        error:
+          "Could not find the 'partner_mood' column of 'practice_chat_sessions' in the schema cache",
+      }],
+    },
+  },
+  {
+    name: "資料庫逾時（57014）",
+    rpc: {
+      [OLD_WRITE]: [{
+        error: "canceling statement due to statement timeout",
+        errorCode: "57014",
+      }],
+    },
+  },
+  {
+    name: "連線層失敗、沒有錯誤碼",
+    rpc: { [OLD_WRITE]: [{ error: "TypeError: fetch failed" }] },
+  },
+  {
+    name: "權限錯誤（42501）",
+    rpc: {
+      [OLD_WRITE]: [{
+        error: "permission denied for function update_practice_learning_state",
+        errorCode: "42501",
+      }],
+    },
+  },
+  {
+    name: "沒寫進去、也沒帶回分數",
+    rpc: { [OLD_WRITE]: [MOVED(null, null)] },
+  },
+  {
+    name: "撞到別的請求兩次",
+    rpc: { [OLD_WRITE]: [MOVED(50, 31), MOVED(52, 32)] },
+  },
+  {
+    name: "撞到別的請求，重寫時函式找不到",
+    rpc: {
+      [OLD_WRITE]: [MOVED(50, 31), {
+        error: NO_WRITE_FN,
+        errorCode: "PGRST202",
+      }],
+    },
+  },
+  {
+    name: "撞到別的請求，重寫時逾時",
+    rpc: {
+      [OLD_WRITE]: [MOVED(50, 31), {
+        error: "canceling statement due to statement timeout",
+        errorCode: "57014",
+      }],
+    },
+  },
+  {
+    name: "計分開著：新的寫入成敗不明（連線層失敗）",
+    scoring: true,
+    rpc: {
+      [REFILL_READ]: [TRACKED],
+      [NEW_WRITE]: [{ error: "TypeError: fetch failed" }],
+    },
+  },
+  {
+    name: "計分開著：新的寫入回來的東西看不懂",
+    scoring: true,
+    rpc: { [REFILL_READ]: [TRACKED], [NEW_WRITE]: [{ data: true }] },
+  },
+  {
+    name: "計分開著：新的寫入函式不存在，退回舊的那支也找不到",
+    scoring: true,
+    rpc: {
+      [REFILL_READ]: [TRACKED],
+      [NEW_WRITE]: [{ error: NO_WRITE_FN, errorCode: "PGRST202" }],
+      [OLD_WRITE]: [{ error: NO_WRITE_FN, errorCode: "PGRST202" }],
+    },
+  },
+  {
+    name: "計分開著：新的寫入函式不存在，退回舊的那支逾時",
+    scoring: true,
+    rpc: {
+      [REFILL_READ]: [TRACKED],
+      [NEW_WRITE]: [{ error: NO_WRITE_FN, errorCode: "42883" }],
+      [OLD_WRITE]: [{
+        error: "canceling statement due to statement timeout",
+        errorCode: "57014",
+      }],
+    },
+  },
+  {
+    name: "計分開著：新的寫入撞到別的請求，重寫時成敗不明",
+    scoring: true,
+    rpc: {
+      [REFILL_READ]: [TRACKED],
+      [NEW_WRITE]: [
+        { data: { ...MOVED(50, 31).data, heat_refill: 0 } },
+        { error: "TypeError: fetch failed" },
+      ],
+    },
+  },
+  {
+    name: "計分開著：待補讀不到，舊的那支寫入函式找不到",
+    scoring: true,
+    rpc: {
+      [REFILL_READ]: [{ error: "TypeError: fetch failed" }],
+      [OLD_WRITE]: [{ error: NO_WRITE_FN, errorCode: "PGRST202" }],
+    },
+  },
+  // 分數寫得進去、後面的寫入失敗：兩邊本來就都照常交付。
+  {
+    name: "計分開著：待補讀不到，分數照寫",
+    scoring: true,
+    unwritten: false,
+    rpc: { [REFILL_READ]: [{ error: "TypeError: fetch failed" }] },
+  },
+  {
+    name: "關係列寫不進去",
+    unwritten: false,
+    rpc: {
+      upsert_practice_relationship_thread: [{
+        error: "canceling statement due to statement timeout",
+        errorCode: "57014",
+      }],
+    },
+  },
+  {
+    name: "Game 狀態寫不進去",
+    unwritten: false,
+    rpc: {
+      update_practice_game_state: [{
+        error:
+          "Could not find the function public.update_practice_game_state in the schema cache",
+        errorCode: "PGRST202",
+      }],
+    },
+  },
+];
+
+Deno.test("issue #284 P1：修出來的那一輪，分數寫不進去照修之前的做法——回覆照常交付、這一句 0 分、不多寫、不多扣", async () => {
+  for (const mode of MODES) {
+    for (const failure of WRITE_FAILURES) {
+      for (
+        const rest of [{}, { boundary: "pushy" }, {
+          testHandling: "passed",
+          partnerMood: "annoyed",
+          innerThought: "他在講什麼",
+        }]
+      ) {
+        const label = JSON.stringify({ mode, failure: failure.name, rest });
+        const at = {
+          mode,
+          heat: 45,
+          familiarity: 30,
+          bareEnv: failure.scoring ? SCORING : {},
+          fake: { rpc: failure.rpc },
+        };
+        const bad = await chat({
+          ...at,
+          judge: judged({ connection: "connected", ...rest }),
+        });
+        const before = await chat({ ...at, judge: judged(rest) });
+        assertEquals([bad.status, before.status], [200, 200], label);
+        assertEquals(
+          bad.rpc.map((c: Json) => c.fn),
+          before.rpc.map((c: Json) => c.fn),
+          label,
+        );
+        assertEquals(chargesOf(bad), chargesOf(before), label);
+        assertEquals(chargesOf(bad).length, 1, label);
+        assertEquals(bad.calls, before.calls, label);
+        assertEquals(bad.calls.length, 2, label);
+        for (
+          const event of [
+            "practice_chat_learning_fallback_update_failed",
+            "practice_chat_learning_not_ready",
+            "practice_heat_refill_write_failed",
+            "practice_heat_refill_read_failed",
+            "practice_relationship_thread_upsert_failed",
+          ]
+        ) {
+          assertEquals(
+            eventsOf(bad, event),
+            eventsOf(before, event),
+            `${label} ${event}`,
+          );
+        }
+        assertEquals(
+          eventsOf(bad, "practice_chat_learning_not_ready").length,
+          0,
+          label,
+        );
+        if (failure.unwritten === false) continue;
+        assertEquals(bad.body, before.body, label);
+        assertEquals(scoreOf(bad), [0, 0], label);
+        // 修出來的那一輪只換掉「判定失敗」那一筆：改記修了哪個欄位。
+        assertEquals(
+          [
+            eventsOf(bad, "practice_chat_learning_classifier_repaired").length,
+            eventsOf(bad, "practice_chat_learning_classifier_failed").length,
+            eventsOf(before, "practice_chat_learning_classifier_failed").length,
+          ],
+          [1, 0, 1],
+          label,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("issue #284 P1：合法判定的那一輪照舊——寫入函式找不到回 503，其他寫入錯誤走備援", async () => {
+  for (const mode of MODES) {
+    const at = { mode, heat: 45, familiarity: 30, bareEnv: {} };
+    const missing = await chat({
+      ...at,
+      judge: judged({ connection: "neutral" }),
+      fake: {
+        rpc: { [OLD_WRITE]: [{ error: NO_WRITE_FN, errorCode: "PGRST202" }] },
+      },
+    });
+    assertEquals(missing.status, 503, mode);
+    assertEquals(missing.body, { error: "practice_learning_not_ready" }, mode);
+    const timeout = await chat({
+      ...at,
+      judge: judged({ connection: "neutral" }),
+      fake: {
+        rpc: {
+          [OLD_WRITE]: [{
+            error: "canceling statement due to statement timeout",
+            errorCode: "57014",
+          }],
+        },
+      },
+    });
+    assertEquals(timeout.status, 200, mode);
+    // 第一次寫入失敗後，備援再寫一次。
+    assertEquals(
+      timeout.rpc.filter((c: Json) => c.fn === OLD_WRITE).length,
+      2,
+      mode,
+    );
+  }
+});

@@ -12,6 +12,7 @@
 // server 開了回報與靜音（卡片帶 `muted`）時，卡片右上角與每則貼文有「⋯」（回報、靜音）；被你靜音的
 // 帳號在卡片上有「取消靜音」（PR-8d）。貼文分頁照常列（同 server：話題靜音只管動態）；回覆分頁就地
 // 拿掉被靜音帳號的回覆，以及在被靜音帳號的貼文底下的回覆。
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -321,7 +322,7 @@ class _ProfileList extends ConsumerWidget {
     final count =
         tab == CircleProfileTab.posts ? posts.length : replies.length;
     // 相對時間的基準取一次，整屏一致。
-    final now = DateTime.now();
+    final now = clock.now();
     // 第一頁全被過濾掉、但還有下一頁時不說「沒有」，照樣走列表讓底部往下讀（同 feed）。
     final empty = count == 0 && !state.hasMore;
     return ListView.builder(

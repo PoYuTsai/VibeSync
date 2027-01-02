@@ -21,6 +21,10 @@ dependencies:
   # depend on it explicitly so the lint is satisfied for non-widget code.
   characters: ^1.3.0
 
+  # 可替換的時鐘：畫面算「幾分鐘前」用 clock.now()，正式環境等於 DateTime.now()；截圖測試用
+  # withClock 換成固定時間，截圖才重現得出來（issue #202）。Flutter SDK 本來就間接帶進來。
+  clock: ^1.1.2
+
   # State Management
   flutter_riverpod: ^2.6.1
 

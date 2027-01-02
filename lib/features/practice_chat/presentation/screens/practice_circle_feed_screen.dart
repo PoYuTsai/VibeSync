@@ -16,6 +16,7 @@
 // 首頁（為你推薦、不篩話題）有手機上存的那一份時先畫它（載入優化 PR-10b）：頂端浮著「更新中」，按讚、私訊與
 // 「⋯」先停用（點了跳一行提示）；3 秒內、還沒滑也沒點就原地換成新的一頁，不然頂端浮著「有新動態」，點了才換、
 // 捲回最上面。更新失敗時快照照樣留著，頂端「更新失敗，點一下重試」。
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -361,7 +362,7 @@ class _PracticeCircleFeedScreenState
           )
         : const <CircleTrendingTopic>[];
     // 相對時間的基準取一次，整屏一致。
-    final now = DateTime.now();
+    final now = clock.now();
 
     return Scaffold(
       backgroundColor: Colors.transparent,

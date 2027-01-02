@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -115,6 +116,22 @@ Future<void> loadTablerIconFont() async {
   await (FontLoader('packages/flutter_tabler_icons/tabler-icons')
         ..addFont(Future.value(ByteData.sublistView(ttf.readAsBytesSync()))))
       .load();
+}
+
+/// 截圖測試的固定「現在」（issue #202）：畫面上的「幾分鐘前」「昨天 HH:mm」跟著它算，不跟著
+/// 真的幾點跑，同一份程式拍出來的截圖才會每次都一樣。
+///
+/// 用**本地時間**建：相對時間標籤看的是本地的日曆日與時分，這樣換時區跑，標籤也一樣。
+/// 假資料的時間一律從它往回推，不要再呼叫 `DateTime.now()`。
+final DateTime kProofNow = DateTime(2026, 8, 24, 21, 40);
+
+/// 跟 [testWidgets] 一樣，但整支測試（pumpWidget 與之後每一次重畫）都在固定時鐘 [kProofNow]
+/// 底下跑。畫面用 `clock.now()` 取現在；沒包這一層的話，拿到的是測試開始時的真實時間。
+void testWidgetsAtProofNow(String description, WidgetTesterCallback body) {
+  testWidgets(
+    description,
+    (tester) => withClock(Clock.fixed(kProofNow), () => body(tester)),
+  );
 }
 
 /// iPhone 13/14-class logical canvas.

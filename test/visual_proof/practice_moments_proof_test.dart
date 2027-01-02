@@ -25,14 +25,15 @@ import 'proof_support.dart';
 
 /// 假資料的時間基準**必須跟畫面用的時鐘同一個**。
 ///
-/// 這裡踩過一次坑：原本寫死 `DateTime(2026, 8, 24, 21, 40)`，但
+/// 這裡踩過一次坑：原本寫死 `DateTime(2026, 8, 24, 21, 40)`，但當時
 /// `PracticeMomentsScreen` 內部是 `DateTime.now()`，於是所有 postedAt 都
 /// 落在「未來」，全部命中 momentRelativeLabel 的時鐘偏差防護，截圖上每則
 /// 都顯示「剛剛」——版面看起來沒問題，時間標籤卻完全驗不到。
 ///
-/// 真機 debug build 沒有這個問題（畫面把同一個 now 同時餵給 fixtures 與
-/// tile），純粹是截圖測試繞過了那條路徑才失真。用真實時鐘就對齊了。
-final DateTime _now = DateTime.now();
+/// 現在畫面改用 `clock.now()`，測試用 [testWidgetsAtProofNow] 把時鐘固定在
+/// [kProofNow]，假資料也從同一個時間往回推，兩邊對得上、截圖每次都一樣（issue #202）。
+/// 下面第一支測試直接斷言畫面上的時間字，這個坑再發生會紅。
+final DateTime _now = kProofNow;
 
 List<PracticeMomentPost> _feed() {
   final feed = practiceMomentsDebugFeed(kMomentsDebugMixedFeed, _now);
@@ -80,7 +81,7 @@ Widget _app(PracticeMomentsNotifier Function() notifier) {
 void main() {
   setUpAll(loadProofFonts);
 
-  testWidgets('動態 feed：純文字＋圖文混排（Threads 密度驗收）', (tester) async {
+  testWidgetsAtProofNow('動態 feed：純文字＋圖文混排（Threads 密度驗收）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(() => _SeededMoments(_feed())),
@@ -88,9 +89,15 @@ void main() {
       rasterDecodeWait: const Duration(milliseconds: 900),
       outPath: outPath('practice_moments_feed.png'),
     );
+    // 時間字照固定時鐘算：只有 0 分鐘前那一則是「剛剛」，其他各是各的。每則都「剛剛」就是
+    // 假資料跟畫面的時鐘又對不上了（檔頭那個坑）。
+    expect(find.text('· 剛剛'), findsOneWidget);
+    expect(find.text('· 12 分鐘前'), findsOneWidget);
+    expect(find.text('· 41 分鐘前'), findsOneWidget);
+    expect(find.text('· 1 小時前'), findsOneWidget);
   });
 
-  testWidgets('動態 feed：捲到第一張圖（驗圖沒有搶焦點）', (tester) async {
+  testWidgetsAtProofNow('動態 feed：捲到第一張圖（驗圖沒有搶焦點）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(() => _SeededMoments(_feed())),
@@ -106,7 +113,7 @@ void main() {
     );
   });
 
-  testWidgets('動態 feed：純文字密度（最嚴格的一屏 ≥ 3 則量法）', (tester) async {
+  testWidgetsAtProofNow('動態 feed：純文字密度（最嚴格的一屏 ≥ 3 則量法）', (tester) async {
     final textOnly = _feed().where((p) => p.imageId == null).toList();
     await pumpAndCapture(
       tester,
@@ -115,7 +122,7 @@ void main() {
     );
   });
 
-  testWidgets('動態 feed：空畫面', (tester) async {
+  testWidgetsAtProofNow('動態 feed：空畫面', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(() => _SeededMoments(const <PracticeMomentPost>[])),
@@ -123,7 +130,7 @@ void main() {
     );
   });
 
-  testWidgets('動態 feed：錯誤狀態', (tester) async {
+  testWidgetsAtProofNow('動態 feed：錯誤狀態', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(_FailingMoments.new),
@@ -131,7 +138,7 @@ void main() {
     );
   });
 
-  testWidgets('動態 feed：載入中', (tester) async {
+  testWidgetsAtProofNow('動態 feed：載入中', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(_PendingMoments.new),

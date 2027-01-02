@@ -24,7 +24,7 @@ import 'package:vibesync/features/practice_chat/presentation/screens/practice_ci
 import 'proof_support.dart';
 
 /// 假資料的時間基準跟畫面用的時鐘同一個（理由見 practice_moments_proof_test.dart）。
-final DateTime _now = DateTime.now().toUtc();
+final DateTime _now = kProofNow.toUtc();
 
 String _ago(Duration d) => _now.subtract(d).toIso8601String();
 
@@ -316,7 +316,7 @@ Future<void> _frames(WidgetTester tester, [int count = 12]) async {
 void main() {
   setUpAll(loadProofFonts);
 
-  testWidgets('生活圈 feed：為你推薦（頭像、已抽到、私訊、串預覽）', (tester) async {
+  testWidgetsAtProofNow('生活圈 feed：為你推薦（頭像、已抽到、私訊、串預覽）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(introSeen: true),
@@ -324,9 +324,13 @@ void main() {
       rasterDecodeWait: const Duration(milliseconds: 900),
       outPath: outPath('practice_circle_feed.png'),
     );
+    // 時間字照固定時鐘算（issue #202）。
+    expect(find.text('· 32 分鐘前'), findsOneWidget);
+    expect(find.text('· 2 小時前'), findsOneWidget);
+    expect(find.text('· 剛剛'), findsNothing);
   });
 
-  testWidgets('生活圈 feed：第一頁確實是空的、server 排了補文：正在確認有沒有新動態（載入優化 PR-4）',
+  testWidgetsAtProofNow('生活圈 feed：第一頁確實是空的、server 排了補文：正在確認有沒有新動態（載入優化 PR-4）',
       (tester) async {
     await pumpAndCapture(
       tester,
@@ -336,7 +340,7 @@ void main() {
     expect(find.text('正在確認有沒有新動態…'), findsOneWidget);
   });
 
-  testWidgets('生活圈 feed：第一頁還沒回來，畫貼文輪廓（首頁載入優化 v2 第 4.4 節）',
+  testWidgetsAtProofNow('生活圈 feed：第一頁還沒回來，畫貼文輪廓（首頁載入優化 v2 第 4.4 節）',
       (tester) async {
     await pumpAndCapture(
       tester,
@@ -348,7 +352,7 @@ void main() {
     await tester.pump(const Duration(seconds: 17));
   });
 
-  testWidgets('生活圈 feed：捲到底的結束提示', (tester) async {
+  testWidgetsAtProofNow('生活圈 feed：捲到底的結束提示', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(introSeen: true),
@@ -361,7 +365,7 @@ void main() {
     );
   });
 
-  testWidgets('生活圈 feed：追蹤中只有抽到的她', (tester) async {
+  testWidgetsAtProofNow('生活圈 feed：追蹤中只有抽到的她', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(introSeen: true),
@@ -378,7 +382,7 @@ void main() {
     );
   });
 
-  testWidgets('生活圈 feed：按讚（server 說按過的、剛點的都是實心橘色愛心）', (tester) async {
+  testWidgetsAtProofNow('生活圈 feed：按讚（server 說按過的、剛點的都是實心橘色愛心）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(introSeen: true, likes: true),
@@ -392,7 +396,7 @@ void main() {
     );
   });
 
-  testWidgets('生活圈 feed：第一次進來的說明卡', (tester) async {
+  testWidgetsAtProofNow('生活圈 feed：第一次進來的說明卡', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(introSeen: false),

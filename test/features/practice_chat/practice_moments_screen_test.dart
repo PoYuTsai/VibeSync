@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -244,7 +245,9 @@ void main() {
 
   group('動態頁三種狀態', () {
     testWidgets('有貼文：文字渲染出來，純文字貼文不帶圖', (tester) async {
-      final now = DateTime.now();
+      // 畫面用 clock.now() 取現在（issue #202）；widget 測試裡它是測試開始那一刻起算的假時鐘，
+      // 比這裡才呼叫的 DateTime.now() 早一點，差那一點「12 分鐘前」就變 11。假資料跟畫面用同一個。
+      final now = clock.now();
       await tester.pumpWidget(_app(() => _SeededMoments([
             _post(
               postedAt: now.subtract(const Duration(minutes: 12)),

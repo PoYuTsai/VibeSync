@@ -106,7 +106,7 @@ PartnerAggregateView _agg({
       latestHeat: heat,
       totalRounds: heat == null ? 0 : 3,
       totalMessages: 0,
-      lastInteraction: DateTime.now().subtract(Duration(days: daysAgo)),
+      lastInteraction: kProofNow.subtract(Duration(days: daysAgo)),
     );
 
 class _PartnerHomeProof extends StatelessWidget {
@@ -235,7 +235,7 @@ class _ProofTab extends StatelessWidget {
 void main() {
   setUpAll(_loadFonts);
 
-  testWidgets('prod partner home', (tester) async {
+  testWidgetsAtProofNow('prod partner home', (tester) async {
     // 起步清單卡含「看過鍵盤設定」項僅 iOS 顯示，proof 以 iOS 呈現全貌。
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     final partners = [
@@ -295,10 +295,18 @@ void main() {
       ),
       outPath: outPath('prod_partner_home.png'),
     );
-    debugDefaultTargetPlatformOverride = null;
+    // 「幾天前」照固定時鐘算（issue #202）：假資料預設是 5 天前。假資料跟卡片的時鐘對不上的話，
+    // 這裡會變成時分或日期。
+    // 斷言沒過也要把平台覆寫還原，不然會帶到下一支測試。
+    try {
+      expect(find.textContaining('5天前'), findsWidgets);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
-  testWidgets('prod partner home — empty state with quota strip and entries',
+  testWidgetsAtProofNow(
+      'prod partner home — empty state with quota strip and entries',
       (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     await pumpAndCapture(

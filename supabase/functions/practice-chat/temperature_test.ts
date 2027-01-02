@@ -1229,3 +1229,196 @@ Deno.test("Phase 4.3 R2 P2-4：parser 把 aiChallengedThisTurn 穩定映射成�
     assert(parsed.repairedFields?.includes("aiChallengedThisTurn"), raw);
   }
 });
+
+// ── issue #284：connection 的壞值先修再用 ──
+const CONNECTION_RAW = (
+  connection: unknown,
+  rest: Record<string, unknown> = {},
+) =>
+  JSON.stringify({
+    ...(connection === undefined ? {} : { connection }),
+    impact: "medium",
+    testHandling: "none",
+    boundary: "safe",
+    hintAlignment: "none",
+    partnerMood: "curious",
+    moodConfidence: 0.8,
+    innerThought: "他在問我下班的事",
+    ...rest,
+  });
+
+Deno.test('issue #284：connection 填成 "connected"（coherence 的值）退到 neutral 並記一筆，其餘欄位照模型', () => {
+  const repaired = parseTurnClassification(CONNECTION_RAW("connected"));
+  assertEquals(repaired, {
+    connection: "neutral",
+    impact: "medium",
+    testHandling: "none",
+    boundary: "safe",
+    hintAlignment: "none",
+    partnerMood: "curious",
+    moodConfidence: 0.8,
+    innerThought: "他在問我下班的事",
+    repairedFields: ["connection"],
+  });
+  // 記下來的只有欄位名：模型寫的那個壞值不留（它可能是任何字）。
+  assert(!JSON.stringify(repaired).includes("connected"));
+
+  // agency 開著時 coherence 自己的 "connected" 照舊合法，兩個欄位互不影響，順序照欄位順序。
+  const both = parseTurnClassification(
+    CONNECTION_RAW("connected", {
+      coherence: "connected",
+      aiChallengedThisTurn: false,
+      sharedPastClaim: "yes",
+      accommodatingSelfFact: false,
+    }),
+    { requireCoherence: true },
+  );
+  assertEquals(both.connection, "neutral");
+  assertEquals(both.coherence, "connected");
+  assertEquals(both.repairedFields, ["connection", "sharedPastClaim"]);
+});
+
+Deno.test("issue #284：其他不在允許集合裡的字串也一樣；大小寫、空白不同就是壞值，不猜原意", () => {
+  for (
+    const bad of [
+      "overstep", // boundary 的值
+      "passed", // testHandling 的值
+      "ambiguous",
+      "Caught",
+      "NEUTRAL",
+      " caught",
+      "missed ",
+      "caught\n",
+      "",
+      "接住了",
+    ]
+  ) {
+    const repaired = parseTurnClassification(
+      CONNECTION_RAW(bad, { boundary: "pushy", testHandling: "failed" }),
+    );
+    assertEquals(repaired.connection, "neutral", JSON.stringify(bad));
+    assertEquals(repaired.repairedFields, ["connection"], JSON.stringify(bad));
+    // 扣分的欄位照模型判的留著。
+    assertEquals(repaired.boundary, "pushy");
+    assertEquals(repaired.testHandling, "failed");
+  }
+});
+
+Deno.test("issue #284：欄位整個缺、null、不是字串的照舊整筆丟錯", () => {
+  for (const missing of [undefined, null, 1, true, ["caught"], {}]) {
+    assertThrows(
+      () => parseTurnClassification(CONNECTION_RAW(missing)),
+      Error,
+      "turn classification missing connection",
+      JSON.stringify(missing),
+    );
+  }
+});
+
+Deno.test("issue #284：connection 修好了，別的失敗照舊整筆丟錯", () => {
+  const cases: [string, Record<string, unknown>, string][] = [
+    ["testHandling 壞值", { testHandling: "pass" }, "missing testHandling"],
+    ["boundary 壞值", { boundary: "ok" }, "missing boundary"],
+    ["impact 壞值", { impact: "huge" }, "missing impact"],
+    [
+      "partnerMood 沒登記的值",
+      { partnerMood: "sleepy" },
+      "missing partnerMood",
+    ],
+    ["多出來的欄位", { score: 3 }, "extra fields"],
+  ];
+  for (const [name, rest, message] of cases) {
+    assertThrows(
+      () => parseTurnClassification(CONNECTION_RAW("connected", rest)),
+      Error,
+      message,
+      name,
+    );
+  }
+  assertThrows(() => parseTurnClassification('{"connection":"connected"'));
+  assertThrows(
+    () => parseTurnClassification('["connected"]'),
+    Error,
+    "must be an object",
+  );
+});
+
+Deno.test("issue #284：connection 是修出來的那一筆，passed 不算數；合法的 neutral＋passed 照舊", () => {
+  const repaired = parseTurnClassification(
+    CONNECTION_RAW("connected", { testHandling: "passed" }),
+  );
+  assertEquals(repaired.connection, "neutral");
+  assertEquals(repaired.testHandling, "none");
+  assertEquals(repaired.repairedFields, ["connection"]);
+
+  const clean = parseTurnClassification(
+    CONNECTION_RAW("neutral", { testHandling: "passed" }),
+  );
+  assertEquals(clean.testHandling, "passed");
+  assert(!("repairedFields" in clean));
+
+  // 別的欄位修過、connection 本來就合法：passed 照舊算。
+  const otherRepair = parseTurnClassification(
+    CONNECTION_RAW("neutral", {
+      testHandling: "passed",
+      coherence: "maybe",
+      aiChallengedThisTurn: false,
+      sharedPastClaim: false,
+      accommodatingSelfFact: false,
+    }),
+    { requireCoherence: true },
+  );
+  assertEquals(otherRepair.testHandling, "passed");
+  assertEquals(otherRepair.repairedFields, ["coherence"]);
+});
+
+Deno.test("issue #284：修出來的那一筆，分數不超過合法的「neutral、其餘照模型」，也不靠 passed 加分", () => {
+  const options = [{}, { heatScoring: true }, { testPassAsCaught: true }, {
+    heatScoring: true,
+    testPassAsCaught: true,
+  }];
+  for (const impact of ["minor", "medium", "strong"]) {
+    for (const testHandling of ["none", "passed", "failed"]) {
+      for (const boundary of ["safe", "pushy", "overstep"]) {
+        const rest = { impact, testHandling, boundary };
+        const repaired = parseTurnClassification(
+          CONNECTION_RAW("connected", rest),
+        );
+        const normal = parseTurnClassification(CONNECTION_RAW("neutral", rest));
+        // passed 不算數的那一格：跟合法的 neutral＋none 同一筆判定。
+        const withoutPass = parseTurnClassification(
+          CONNECTION_RAW("neutral", {
+            ...rest,
+            testHandling: testHandling === "passed" ? "none" : testHandling,
+          }),
+        );
+        const { repairedFields: _, ...repairedCore } = repaired;
+        assertEquals(repairedCore, withoutPass);
+        for (const option of options) {
+          const state = { heatScore: 40, familiarityScore: 20 };
+          const got = applyLearningClassification(
+            state,
+            repaired,
+            undefined,
+            option,
+          );
+          const ceiling = applyLearningClassification(
+            state,
+            normal,
+            undefined,
+            option,
+          );
+          const label = JSON.stringify({ ...rest, ...option });
+          assert(got.delta <= ceiling.delta, label);
+          assert(got.familiarityDelta <= ceiling.familiarityDelta, label);
+          // 沒有正向證據（caught／passed）：新手的獎勵閘門與 Game 的閘門都不放行加分。
+          assert(
+            repaired.connection !== "caught" &&
+              repaired.testHandling !== "passed",
+            label,
+          );
+        }
+      }
+    }
+  }
+});

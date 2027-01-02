@@ -2,6 +2,45 @@
 
 這條分支 `claude/practice-heat-pr9` 疊在 PR 7（`claude/practice-heat-pr7-lean`，head `847bdd82a`）上，PR 7 又疊在 PR 5 簡化版上；三張一起併。由新到舊：PR 9、PR 7、PR 5。
 
+## issue #284：評分器 connection 填了不認得的值時不再整回合作廢
+
+- 分支 `claude/issue-284-connection-repair`，基準 `af111c4df`。改 `temperature.ts`、`handler.ts`。**沒有開關，部署即生效**（約 0.5% 的回合）。沒有 migration、沒有改 App、沒有改評分 prompt。
+- 做法：`connection` 是字串但不在允許值裡 → 記 `repairedFields: ["connection"]`、退成 `neutral`，其餘欄位照模型；修出來的那一輪 `passed` 當 `none`，所以最多 0 分。欄位缺、非字串、其他欄位壞值照舊整筆作廢。修出來的那一輪若分數寫不進去，照原本備援路回 200、0 分、不補寫。
+- 刻意的行為改變：原本因此 0 分的回合，模型同時判 `failed`／`pushy`／`overstep` 時現在照扣，`overstep` 計入三次封鎖。
+- 驗證：Edge 契約 6,125 passed。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2027-01-02-issue-284-connection-repair/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `41a5f5b13` | `c743e69e134753a01c8ef90c38900e0ea0fbfd580fa5594c829c6f696a73b68e` | `d22e721879439fd6de1be31057913acf9658372e9fb97639888853b1b97efea0` | BLOCKED（修復回合寫入失敗時扣了額度卻 200 變 503） |
+| 2 | `22d33254dc0531d40ba7dd9c8b2b29c1aaa31297` | `4cb53096c81421f56ac0f9038432d67a04656bf9d17ff02da72164fd036d939c` | `4734399a954d8ebb0f709eed84bbf4c2614f0bed466442310d5f8444c44f2277` | APPROVED_WITH_RISK |
+
+- 主審確認：合法 `connection` 2,640 組逐位元組一致；576 組寫入失敗維持 200、回應／扣額度／RPC 順序一致；152 組修復成功符合「neutral、passed 改 none」。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-02 原話「照預設」（回覆我列出 #284、#202 各自的風險、三項決定各標了預設——推整合 head `140970a8a` 進 main、關 #211／#174／#284／#202、另開一張新單——的那則訊息）。
+- 殘餘：P2（既有）Game 狀態或關係列的 RPC 直接拒絕 Promise 時兩版都會在扣額度後中斷回覆；P2 修復回合的 `overstep` 計入封鎖（歷史 5 筆壞值都是 `safe`）；P3 以錯誤訊息字串辨認寫入衝突，特定情況少記一筆寫入失敗事件；P3 `tools/practice-agency-eval` 回放工具與 `practice-score-premise-eval` 的報表會把修復算成解析成功，重跑時要另計修復率。
+## issue #202：截圖測試用固定時間
+
+- 分支 `claude/issue-202-fixed-clock`，基準 `af111c4df`。`lib/` 五個畫面的 `DateTime.now()` 換成 `clock.now()`（七處；正式 App 等同，`lib/` 內沒有 `withClock`）；`clock` 1.1.2 改成直接相依；截圖測試用 `testWidgetsAtProofNow` 固定時間；`tools/ci/visual-diff/unstable.txt` 拿掉 20 行（剩 `practice_onboarding` 14 行）。
+- 驗證：同時區 3 輪＋7 個時區各 1 輪，42 張截圖逐位元組相同；全套 `flutter test` +7378 全過；`flutter analyze` 無問題。
+- 合併後第一次 CI 會把 11 張列為有變（`main` 還是舊的時間字），只發生一次。之後替這幾個畫面寫會斷言時間字的測試，假資料要用 `clock.now()` 或包 `withClock`。
+
+### 主審（Codex `gpt-6.3-astra`，唯讀，effort high）
+
+封存 `~/work/vibesync-review-archive/2027-01-02-issue-202-fixed-clock/`：
+
+| 輪 | head | 封包 sha256 | 回覆 sha256 | 結論 |
+|---|---|---|---|---|
+| 1 | `9013e792ae14fe12e3210a15343d15dda8a0fac7` | `a4c1091ba1564b9130b344ec3a7f9d46f92e809aeace83eeb9be4a48ae839eb3` | `ed6d423a294cef04a42f068bc42f5bd5114f1a26e0c702dbceb99fb14569f8b9` | APPROVED_WITH_RISK |
+
+- 審後只多一個測試檔的 commit（`bc0e42317`：主審 P3，斷言失敗時也還原平台覆寫），截圖輸出逐位元組不變。
+- APPROVED_WITH_RISK 的風險接受與推送核准：Eric 2027-01-02 原話「照預設」（回覆我列出 #284、#202 各自的風險、三項決定各標了預設——推整合 head `140970a8a` 進 main、關 #211／#174／#284／#202、另開一張新單——的那則訊息）。
+- 殘餘：P3 留言額度的手機端檢查可被調時間繞過（既有；伺服器回 `posted`／`capped` 與額度，另有把關，未逐行核實）；`anti_ai_ui_capture_test` 帶 stage 跑時「home empty page 2」在 main 上就失敗（CI 不跑）。
+
+---
+
 ## 照 Bruce 2027-01-01 回覆改：分數那幾題
 
 - 分支 `claude/practice-bruce-scoring`，從 `main` `828407f49` 開。依據：`~/work/vibesync-review-archive/2026-12-30-practice-heat-reference/Bruce的回覆-20270101.md` 第一節 1–4 題與第二節「待補怎麼記」。R2（分數、migration），要送跨家族主審。沒有改 App、沒有新增模型呼叫、沒有套 migration。
