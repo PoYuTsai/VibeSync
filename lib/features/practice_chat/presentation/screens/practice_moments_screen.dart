@@ -7,6 +7,7 @@
 //
 // 唯讀：這一版只有瀏覽（D4 不做按讚／留言）。v1 不做離線快取（D7），
 // 每次進畫面打一次 API。
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,7 +43,7 @@ class _PracticeMomentsScreenState
     var feed = ref.watch(practiceMomentsProvider);
     // 相對時間的基準取一次，整屏一致（每則各自 DateTime.now() 會讓同一批
     // 貼文的「N 分鐘前」互相打架）。
-    final now = DateTime.now();
+    final now = clock.now();
 
     // ── D3：debug-only 假資料 ───────────────────────────────────────────
     // kDebugMode 是 const bool，release AOT 把整段連同 fixtures 檔一起

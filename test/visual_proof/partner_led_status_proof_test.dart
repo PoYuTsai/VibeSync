@@ -140,7 +140,7 @@ class _Seed {
         latestHeat: heat,
         totalRounds: 3,
         totalMessages: 0,
-        lastInteraction: DateTime.now().subtract(const Duration(days: 2)),
+        lastInteraction: kProofNow.subtract(const Duration(days: 2)),
         latestIsGuideV3: v3,
         latestGuideV3Signals: decision == null
             ? null
@@ -538,7 +538,7 @@ void main() {
 
   setUpAll(_loadFonts);
 
-  testWidgets('首頁整頁：三種標準案例＋一張舊版熱度卡（390 寬、字 1.0）', (tester) async {
+  testWidgetsAtProofNow('首頁整頁：三種標準案例＋一張舊版熱度卡（390 寬、字 1.0）', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       const legacy = _Seed(
@@ -598,7 +598,7 @@ void main() {
     }
   });
 
-  testWidgets('三種燈號各一張卡（390 寬、字 1.0）', (tester) async {
+  testWidgetsAtProofNow('三種燈號各一張卡（390 寬、字 1.0）', (tester) async {
     for (final s in _standard) {
       await _captureCardList(
         tester,
@@ -609,7 +609,7 @@ void main() {
     }
   });
 
-  testWidgets('不同寬度與文字縮放', (tester) async {
+  testWidgetsAtProofNow('不同寬度與文字縮放', (tester) async {
     for (final (width, scale) in const [
       (375.0, 1.0),
       (430.0, 1.0),
@@ -629,7 +629,7 @@ void main() {
     }
   });
 
-  testWidgets('邊界組合（390 寬、字 1.0）', (tester) async {
+  testWidgetsAtProofNow('邊界組合（390 寬、字 1.0）', (tester) async {
     await _captureCardList(
       tester,
       name: 'edge_cases_390_scale1.0',
@@ -638,7 +638,7 @@ void main() {
     );
   });
 
-  testWidgets('三色標籤放大 4 倍', (tester) async {
+  testWidgetsAtProofNow('三色標籤放大 4 倍', (tester) async {
     const zoom = 4.0;
     const screenWidth = 390.0;
     const cardWidth = screenWidth - 32;
@@ -709,7 +709,7 @@ void main() {
     );
   });
 
-  testWidgets('改前改後拼成左右對照（兩邊都拍過才拼）', (tester) async {
+  testWidgetsAtProofNow('改前改後拼成左右對照（兩邊都拍過才拼）', (tester) async {
     final before = Directory('$_outRoot/before');
     final after = Directory('$_outRoot/after');
     if (!before.existsSync() || !after.existsSync()) {

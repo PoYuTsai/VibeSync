@@ -1,4 +1,5 @@
 // lib/features/partner/presentation/widgets/partner_list_card.dart
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -28,7 +29,7 @@ class PartnerListCard extends StatelessWidget {
 
   String _formatDate(DateTime? date) {
     if (date == null) return '';
-    final now = DateTime.now();
+    final now = clock.now();
     final diff = now.difference(date);
     if (diff.inDays == 0) return DateFormat('HH:mm').format(date);
     if (diff.inDays == 1) return '昨天';

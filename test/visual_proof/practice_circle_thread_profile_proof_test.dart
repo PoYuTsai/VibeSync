@@ -28,7 +28,7 @@ import 'package:vibesync/shared/widgets/ai_data_sharing_consent.dart';
 import 'proof_support.dart';
 
 /// 假資料的時間基準跟畫面用的時鐘同一個（理由見 practice_moments_proof_test.dart）。
-final DateTime _now = DateTime.now().toUtc();
+final DateTime _now = kProofNow.toUtc();
 
 String _ago(Duration d) => _now.subtract(d).toIso8601String();
 
@@ -425,7 +425,7 @@ Future<void> _frames(WidgetTester tester, [int count = 6]) async {
 void main() {
   setUpAll(loadProofFonts);
 
-  testWidgets('生活圈串詳情：貼文與留言樹', (tester) async {
+  testWidgetsAtProofNow('生活圈串詳情：貼文與留言樹', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(circleThreadLocation(_postKey)),
@@ -434,7 +434,7 @@ void main() {
     );
   });
 
-  testWidgets('生活圈串詳情：按讚（貼文與留言都有愛心）', (tester) async {
+  testWidgetsAtProofNow('生活圈串詳情：按讚（貼文與留言都有愛心）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(circleThreadLocation(_postKey), likes: true),
@@ -472,7 +472,7 @@ void main() {
       await _frames(tester, 2);
     }
 
-    testWidgets('生活圈串詳情：留言開了（你的分支、回覆框）', (tester) async {
+    testWidgetsAtProofNow('生活圈串詳情：留言開了（你的分支、回覆框）', (tester) async {
       await pumpAndCapture(
         tester,
         child: _app(circleThreadLocation(_postKey), likes: true, replies: true),
@@ -490,7 +490,7 @@ void main() {
       );
     });
 
-    testWidgets('生活圈串詳情：留言的已送出與沒送出', (tester) async {
+    testWidgetsAtProofNow('生活圈串詳情：留言的已送出與沒送出', (tester) async {
       await pumpAndCapture(
         tester,
         child: _app(circleThreadLocation(_postKey), likes: true, replies: true),
@@ -512,7 +512,7 @@ void main() {
     });
   });
 
-  testWidgets('生活圈個人頁：路人（AI 模擬帳號、沒有私訊）', (tester) async {
+  testWidgetsAtProofNow('生活圈個人頁：路人（AI 模擬帳號、沒有私訊）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(circleProfileLocation('pb_002')),
@@ -521,16 +521,19 @@ void main() {
     );
   });
 
-  testWidgets('生活圈個人頁：已抽到的她（私訊她）', (tester) async {
+  testWidgetsAtProofNow('生活圈個人頁：已抽到的她（私訊她）', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(circleProfileLocation('practice_girl_001')),
       rasterDecodeWait: const Duration(milliseconds: 900),
       outPath: outPath('practice_circle_profile_her.png'),
     );
+    // 時間字照固定時鐘算（issue #202）：26 小時前的那則是前一天的 19:40。
+    expect(find.text('· 2 小時前'), findsOneWidget);
+    expect(find.text('· 昨天 19:40'), findsOneWidget);
   });
 
-  testWidgets('生活圈個人頁：回覆分頁', (tester) async {
+  testWidgetsAtProofNow('生活圈個人頁：回覆分頁', (tester) async {
     await pumpAndCapture(
       tester,
       child: _app(circleProfileLocation('pb_002')),
